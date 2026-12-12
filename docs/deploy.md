@@ -1,5 +1,33 @@
 # Deploying Guitu
 
+## Temporary test from a laptop
+
+Build the kit from the repository root on non-root AMD64 or ARM64 Linux with mise, Bash, Make, a C compiler, Python 3.9+, zip, unzip and GNU coreutils. Review `mise.toml`, then run `mise trust mise.toml`, `mise install`, `mise run doctor`, `mise run setup` and `mise exec -- make package`. This tests both launch modes with simulated SSH. The ZIP contains both Linux builds and `extension/dist`.
+
+Compare the ZIP's SHA-256 with the build output before running it on your Mac or Linux laptop. From the repository root, substitute your own SSH destination:
+
+```sh
+python3 build/guitu-remote-test.zip user@host
+```
+
+Wait for **API and node verified**. Keep the terminal open. Stop with Ctrl+C; the test database is temporary. Add `--check` to start, verify and immediately stop instead. Android Preview still needs USB and the two `adb reverse` commands for ports 8787 and 28080. Only unzip if you need the Chrome extension or want to inspect the files.
+
+Use a Mac or Linux computer with Python 3.9+ and OpenSSH. Choose a trusted, single-user Linux AMD64 or ARM64 test VM with Python 3.9+, an executable home directory, a non-root account, and SSH local forwarding enabled. Verify its host key separately and use key-based login (SSH alias for a custom port). Both computers need loopback ports 8787 and 28080 free. Do not open firewall ports.
+
+Alternatively, extract into an empty directory and enter `guitu-remote-test/` before running:
+
+```sh
+sha256sum -c SHA256SUMS  # macOS: shasum -a 256 -c SHA256SUMS
+python3 scripts/remote-test.py user@host --check
+python3 scripts/remote-test.py user@host
+```
+
+Both commands upload and start a disposable API and one node. The first tests them and exits. The second keeps SSH open. The script selects the remote architecture, checks SHA-256 during transfer and checks both services remotely and through the forwards. Visit http://127.0.0.1:8787/status. In a fresh Chrome profile open `chrome://extensions`, enable Developer mode, Load unpacked → `extension/dist`. Enter a synthetic address like `tester@example.test`, request a code, and run the printed SSH command in a second private terminal. The local test mailer logs the code on the VM; do not share logs. Enable the extension only for approved test traffic. Automatic service probes are off, so status alone does not establish external connectivity.
+
+Disable the extension, then press Ctrl+C. The worker stops both processes and removes its private `.guitu-test-*` directory, including SQLite and logs. Each run starts fresh. A missing heartbeat stops a running session after 45 seconds; incomplete uploads time out after five minutes. An abrupt machine crash or forced kill can leave files; inspect the specific session directory before removing anything. No sudo, system services, public listeners, real email, or payment services are needed. Loopback is shared by users on each machine; do not use shared hosts. This is not a public TLS, two-hop or persistent deployment.
+
+## Persistent systemd installation
+
 Each host runs one role as a static Linux binary under systemd. There are no containers: the binaries need nothing beside them, a mainland exit host cannot rely on pulling images, and the proxy wants the host's network directly.
 
 | Role | Binary | Unit | Listens on | Settings file |
