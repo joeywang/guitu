@@ -13,6 +13,7 @@ BINARIES := guitu-api guitu-proxy guitu-exit
 .PHONY: test test-go test-extension build deploy smoke clean
 
 test: test-go test-extension
+	bash scripts/test-deploy.sh
 
 test-go:
 	go -C proxy vet ./...
