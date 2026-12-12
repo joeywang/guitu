@@ -1133,8 +1133,10 @@ flowchart TD
   O -->|no| N[404 not_found]
   O -->|yes| A{Paid, inside 7 days, and the account never refunded before?}
   A -->|no| C[409 not_refundable]
-  A -->|yes| P[Provider returns the money]
-  P -->|fails| F[502 refund_failed, nothing changes]
+  A -->|yes| P[Reserve refunding status and request refund once]
+  P -->|confirmed rejection| F[502 refund_failed, paid state restored]
+  P -->|uncertain or local commit fails| Q[202 refunding, retain membership]
+  Q -->|signed confirmation for same payment| M
   P -->|done| M[One transaction: status refunded, the payment's days come off member_until]
   M --> E[Earned time stays; the popup reads the account and the receipt again]
 ```

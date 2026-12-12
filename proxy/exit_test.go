@@ -843,9 +843,9 @@ func TestAnExitThatNeverAnswersStillFailsOver(t *testing.T) {
 	stuck := startSlowSiteExit(t, certs, time.Minute)
 	second, _ := startExitOn(t, nil, certs, startEchoServer(t), nil)
 	pool := NewExitPool([]string{stuck, second.addr}, second.entryTLS(t))
-	for _, dialer := range pool.dialers {
-		dialer.AnswerTimeout = 200 * time.Millisecond
-	}
+	// Only the silent exit needs a shortened deadline. Give the healthy
+	// fallback its normal handshake budget under race instrumentation.
+	pool.dialers[0].AnswerTimeout = 200 * time.Millisecond
 	t.Cleanup(pool.Close)
 
 	conn, err := pool.DialContext(context.Background(), "tcp", "www.allowed.test:443")
