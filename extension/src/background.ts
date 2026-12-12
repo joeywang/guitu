@@ -97,6 +97,7 @@ export type PopupMessage =
   | { type: "get-state" }
   | { type: "set-enabled"; enabled: boolean }
   | { type: "request-code"; email: string; invite: string }
+  | { type: "change-email" }
   | { type: "verify-code"; code: string }
   | { type: "sign-out" }
   | { type: "self-test" }
@@ -113,6 +114,8 @@ function handle(message: PopupMessage): Promise<State> {
       return message.enabled ? controller.enable() : controller.disable();
     case "request-code":
       return controller.requestCode(message.email, message.invite);
+    case "change-email":
+      return controller.changeEmail();
     case "verify-code":
       return controller.verifyCode(message.code);
     case "sign-out":

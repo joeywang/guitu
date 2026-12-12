@@ -10,12 +10,12 @@ import { shareCard } from "./sharecard";
 
 const ERROR_TEXT: Record<string, string> = {
   sign_in_required: "请先登录。",
-  wrong_code: "验证码不对或已过期，请重新获取。",
+  wrong_code: "验证码不对或已过期。请检查输入，或点“重新发送”。",
   too_many_attempts: "验证码输错次数太多，请一小时后再试。",
   too_many_requests: "操作太频繁，请稍后再试。",
   invalid_email: "邮箱格式不对。",
   proxy_taken: "另一个扩展正在控制浏览器的代理设置，线路没有生效。请先停用那个扩展，再重新开启。",
-  daily_cap_reached: "今天的免费流量用完了，明天自动恢复。",
+  daily_cap_reached: "今日免费流量已用完。每天 00:00 UTC 重置，届时请重新开启线路。",
   mail_failed: "验证码发送失败，请稍后再试。",
   invalid_report: "这次检测没有可以提交的结果。",
   ad_limit_reached: "今天的广告次数用完了，明天可以再来。",
@@ -35,6 +35,7 @@ const views = {
   main: element("view-main"),
 };
 const errorBox = element("error");
+const codeInput = element<HTMLInputElement>("code");
 
 function send(message: PopupMessage): Promise<State> {
   return chrome.runtime.sendMessage(message);
@@ -47,7 +48,7 @@ function megabytes(bytes: number): string {
 let shownTest: State["test"];
 let shownReferral: State["referral"];
 let shownReceiptRef: string | undefined;
-let refundArmed = false;
+const refundReview = element("refund-review");
 
 function hideShareCard(): void {
   element("share-card").hidden = true;
@@ -100,6 +101,8 @@ function renderTest(state: State): void {
 }
 
 function show(name: keyof typeof views): void {
+  if (name !== "code") codeInput.value = "";
+  if (name === "main") element<HTMLFormElement>("form-email").reset();
   for (const [key, view] of Object.entries(views)) view.hidden = key !== name;
 }
 
@@ -112,12 +115,20 @@ function renderError(state: State): void {
 
 function renderSignIn(state: State): void {
   if (state.pendingEmail) {
-    element("code-hint").textContent = `验证码已发送到 ${state.pendingEmail}`;
+    element<HTMLInputElement>("email").value = state.pendingEmail;
+    element<HTMLInputElement>("invite").value = state.pendingInvite ?? "";
+    element("code-hint").textContent =
+      `登录邮箱：${state.pendingEmail}。验证码 10 分钟内有效。同一邮箱每分钟最多申请一次。本地测试未配置邮件时，请查看 API 日志。`;
+    const entering = views.code.hidden;
     show("code");
+    if (entering) codeInput.focus();
   } else {
     const invite = element<HTMLInputElement>("invite");
-    if (invite.value === "" && state.pendingInvite) invite.value = state.pendingInvite;
+    // Once the form is visible, an empty invitation can be an intentional edit.
+    if (views.email.hidden && invite.value === "" && state.pendingInvite) invite.value = state.pendingInvite;
+    const editing = !views.code.hidden;
     show("email");
+    if (editing) element("email").focus();
   }
 }
 
@@ -198,14 +209,15 @@ function renderReferral(state: State): void {
 
 function renderReceipt(state: State): void {
   const receipt = state.payments?.payments[0];
-  shownReceiptRef = receipt?.ref;
-  refundArmed = false;
+  shownReceiptRef = receipt?.refundable ? receipt.ref : undefined;
+  refundReview.hidden = true;
   element("receipt-row").hidden = !receipt;
   if (receipt && state.payments) {
     const status = receiptStatusLabel(receipt, state.payments.refund_days);
     element("receipt").textContent = status ? `${receiptLabel(receipt)} · ${status}` : receiptLabel(receipt);
     element("refund").hidden = !receipt.refundable;
-    element("refund").textContent = "申请退款";
+    element("refund-terms").textContent =
+      `退款项目：${receiptLabel(receipt)}。退款成功后将扣除本次购买的 ${receipt.days} 天会员，保留已获得的奖励时长。每个账号只能退款一次。`;
   }
 }
 
@@ -237,19 +249,36 @@ function renderWaysToEarn(): void {
 }
 
 async function run(button: HTMLButtonElement, message: PopupMessage): Promise<void> {
-  button.disabled = true;
+  const buttons = views.code.contains(button) ? views.code.querySelectorAll("button") : [button];
+  buttons.forEach((item) => (item.disabled = true));
   try {
-    render(await send(message));
+    const state = await send(message);
+    render(state);
+    if (state.pendingEmail && views.code.contains(button)) {
+      if (message.type === "request-code" && !state.error) {
+        element("code-hint").prepend("已重新申请验证码。");
+        codeInput.value = "";
+      }
+      codeInput.focus();
+    }
   } finally {
-    button.disabled = false;
+    buttons.forEach((item) => (item.disabled = false));
   }
+}
+
+function requestCode(button: HTMLButtonElement): void {
+  const email = element<HTMLInputElement>("email").value;
+  const invite = element<HTMLInputElement>("invite").value;
+  void run(button, { type: "request-code", email, invite });
 }
 
 element<HTMLFormElement>("form-email").addEventListener("submit", (event) => {
   event.preventDefault();
-  const email = element<HTMLInputElement>("email").value;
-  const invite = element<HTMLInputElement>("invite").value;
-  void run(element("send-code"), { type: "request-code", email, invite });
+  requestCode(element("send-code"));
+});
+
+element<HTMLButtonElement>("resend").addEventListener("click", (event) => {
+  requestCode(event.currentTarget as HTMLButtonElement);
 });
 
 element<HTMLButtonElement>("copy-invite").addEventListener("click", (event) => {
@@ -270,10 +299,13 @@ element<HTMLButtonElement>("share").addEventListener("click", () => {
   download.hidden = false;
 });
 
+element<HTMLButtonElement>("change-email").addEventListener("click", (event) => {
+  void run(event.currentTarget as HTMLButtonElement, { type: "change-email" });
+});
+
 element<HTMLFormElement>("form-code").addEventListener("submit", (event) => {
   event.preventDefault();
-  const code = element<HTMLInputElement>("code").value;
-  void run(element("verify"), { type: "verify-code", code });
+  void run(element("verify"), { type: "verify-code", code: codeInput.value });
 });
 
 element<HTMLButtonElement>("toggle").addEventListener("click", (event) => {
@@ -293,15 +325,23 @@ element<HTMLButtonElement>("upgrade").addEventListener("click", (event) => {
   void run(event.currentTarget as HTMLButtonElement, { type: "upgrade", plan: "monthly" });
 });
 
-element<HTMLButtonElement>("refund").addEventListener("click", (event) => {
-  const button = event.currentTarget as HTMLButtonElement;
+element("refund").addEventListener("click", () => {
   if (!shownReceiptRef) return;
-  if (!refundArmed) {
-    refundArmed = true;
-    button.textContent = "确认退款";
-    return;
-  }
-  void run(button, { type: "refund", ref: shownReceiptRef });
+  element("refund").hidden = true;
+  refundReview.hidden = false;
+  element("cancel-refund").focus();
+});
+
+element("cancel-refund").addEventListener("click", () => {
+  refundReview.hidden = true;
+  element("refund").hidden = false;
+  element("refund").focus();
+});
+
+element("confirm-refund").addEventListener("click", (event) => {
+  if (!shownReceiptRef || refundReview.hidden) return;
+  refundReview.hidden = true;
+  void run(event.currentTarget as HTMLButtonElement, { type: "refund", ref: shownReceiptRef });
 });
 
 element<HTMLButtonElement>("contribute").addEventListener("click", (event) => {
