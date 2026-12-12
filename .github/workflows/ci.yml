@@ -1,0 +1,70 @@
+name: Guitu CI
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          version: 2026.10.6
+          cache: false
+          persist_github_token: false
+      - name: Check tools and install locked dependencies
+        run: |
+          mise run doctor
+          mise run setup
+          git diff --exit-code -- proxy/go.mod proxy/go.sum extension/pnpm-lock.yaml
+      - name: Check tracked history for accidental disclosure
+        run: mise exec gitleaks@8.30.1 -- gitleaks git --redact=100 --no-banner --log-opts=--all .
+      - name: Check workflow and shell syntax
+        run: |
+          mise exec actionlint@1.7.12 -- actionlint
+          for script in scripts/*.sh; do bash -n "$script"; done
+      - name: Go vet and race tests
+        run: mise exec -- make test-go
+      - name: Extension unit tests and typecheck
+        if: ${{ !cancelled() }}
+        run: mise exec -- make test-extension
+      - name: Native binaries and extension
+        run: |
+          mise run build
+          test -s extension/dist/manifest.json
+          for bin in bin/guitu-api bin/guitu-proxy bin/guitu-exit; do "$bin" -h; done
+      - name: Release-mode build (no deployment)
+        run: mise exec -- make build
+
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [smoke, smoke-tunnel, e2e, e2e-failover]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          version: 2026.10.6
+          cache: false
+          persist_github_token: false
+      - run: mise run setup
+      - name: Install Chromium and Linux dependencies
+        if: startsWith(matrix.suite, 'e2e')
+        run: mise exec -- pnpm -C extension exec playwright install --with-deps chromium --no-shell
+      - name: Run integration suite
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: mise exec -- bash "scripts/${SUITE}.sh"

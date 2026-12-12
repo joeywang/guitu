@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<title>归途 Guitu</title>
+<style>
+  :root { --bg: #ffffff; --ink: #1d2433; --muted: #667085; --line: #e4e0d6; --brand: #c2410c; --brand-ink: #ffffff;
+    --warn-bg: #fef3c7; --warn-ink: #92400e; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #1e2330; --ink: #eef0f4; --muted: #9aa3b5; --line: #2e3545; --brand: #f97316; --brand-ink: #1a1206;
+      --warn-bg: #3b2f0b; --warn-ink: #fcd34d; }
+  }
+  body { width: 320px; margin: 0; padding: 16px; background: var(--bg); color: var(--ink);
+    font: 14px/1.5 -apple-system, "PingFang SC", "Noto Sans SC", "Segoe UI", sans-serif; }
+  [hidden] { display: none !important; }
+  header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+  .logo { font-weight: 700; font-size: 16px; }
+  .logo span { color: var(--brand); }
+  button { font: inherit; font-weight: 600; padding: 6px 16px; border-radius: 8px; cursor: pointer;
+    border: 1px solid var(--brand); background: var(--brand); color: var(--brand-ink); }
+  button[aria-pressed="true"], button.quiet { background: transparent; color: var(--ink); border-color: var(--line); }
+  button:disabled { opacity: 0.6; cursor: default; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  p { margin: 0 0 10px; color: var(--muted); }
+  label { display: block; margin-bottom: 4px; font-weight: 600; }
+  input { width: 100%; box-sizing: border-box; padding: 8px 10px; margin-bottom: 10px; font: inherit;
+    color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
+  form button { width: 100%; }
+  ul { list-style: none; margin: 0 0 12px; padding: 0; }
+  li { padding: 6px 0; border-top: 1px solid var(--line); }
+  #error { background: var(--warn-bg); color: var(--warn-ink); border-radius: 8px; padding: 8px 10px; margin-bottom: 10px; }
+  .account { border-top: 1px solid var(--line); padding-top: 10px; color: var(--muted); font-size: 13px; }
+  .account div, .way div { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 4px; }
+  .account button, .way button { padding: 2px 10px; font-weight: 500; }
+  button { white-space: nowrap; flex-shrink: 0; }
+  #account-email { overflow-wrap: anywhere; }
+  .earn { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 10px; font-size: 13px; }
+  .earn summary { cursor: pointer; color: var(--brand); font-weight: 600; }
+  .way { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
+  .way span { color: var(--ink); font-weight: 600; }
+  .way p { margin: 0 0 4px; }
+  #earned summary { color: var(--muted); font-weight: 500; }
+  #earned-list { margin: 6px 0 0; color: var(--muted); }
+  #earned-list li { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0; border-top: 0; }
+  #earned-list span { font-weight: 400; color: var(--muted); }
+  .test { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
+  .test button { width: 100%; margin-bottom: 8px; }
+  .test ul { margin: 0; }
+  .test li { display: flex; justify-content: space-between; }
+  #share { margin-top: 8px; }
+  #share-card { width: 100%; border: 1px solid var(--line); border-radius: 8px; }
+  #share-download { display: block; text-align: center; color: var(--brand); }
+  .unlocked { color: #15803d; font-weight: 600; }
+  .blocked, .error { color: #b91c1c; font-weight: 600; }
+  .unknown, .untested { color: var(--muted); }
+  @media (prefers-color-scheme: dark) { .unlocked { color: #4ade80; } .blocked, .error { color: #f87171; } }
+</style>
+</head>
+<body>
+  <header>
+    <div class="logo">归途 <span>Guitu</span></div>
+    <button id="toggle" type="button" aria-pressed="false" disabled>开启</button>
+  </header>
+  <div id="error" role="alert" hidden></div>
+
+  <section id="view-email" hidden>
+    <h1>登录</h1>
+    <p>输入邮箱，我们发一个 6 位验证码。不需要密码。</p>
+    <form id="form-email">
+      <label for="email">邮箱</label>
+      <input id="email" type="email" autocomplete="email" required>
+      <label for="invite">朋友的邀请码（没有可不填）</label>
+      <input id="invite" autocomplete="off" autocapitalize="characters">
+      <button id="send-code" type="submit">发送验证码</button>
+    </form>
+  </section>
+
+  <section id="view-code" hidden>
+    <h1>输入验证码</h1>
+    <p id="code-hint"></p>
+    <form id="form-code">
+      <label for="code">6 位验证码</label>
+      <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required>
+      <button id="verify" type="submit">登录</button>
+    </form>
+  </section>
+
+  <section id="view-main" hidden>
+    <h1 id="headline">…</h1>
+    <p id="detail"></p>
+    <p id="route" hidden></p>
+    <ul id="services"></ul>
+    <div class="account">
+      <div><span id="account-email"></span><button id="sign-out" type="button" class="quiet">退出</button></div>
+      <div id="account-plan"></div>
+      <div id="account-usage"></div>
+      <div id="receipt-row" hidden><span id="receipt"></span><button id="refund" type="button" class="quiet">申请退款</button></div>
+    </div>
+    <details id="earn" class="earn">
+      <summary></summary>
+      <div id="referral" class="way" hidden>
+        <div><span>邀请朋友 · 邀请码 <strong id="referral-code"></strong></span><button id="copy-invite" type="button" class="quiet">复制链接</button></div>
+        <p id="referral-offer"></p>
+        <p id="referral-counts"></p>
+      </div>
+      <div id="report-row" class="way" hidden>
+        <div><span>提交检测结果</span><button id="contribute" type="button" class="quiet">计入汇总</button></div>
+        <p id="report-offer"></p>
+      </div>
+      <div id="ad-row" class="way" hidden>
+        <div><span>看一个广告</span><button id="watch-ad" type="button" class="quiet">去看</button></div>
+        <p id="ad-offer"></p>
+      </div>
+      <div id="upgrade-row" class="way" hidden>
+        <div><span>或者升级会员，不限流量，$3.99 / 月</span><button id="upgrade" type="button">升级</button></div>
+      </div>
+      <details id="earned" class="way" hidden>
+        <summary></summary>
+        <ul id="earned-list"></ul>
+      </details>
+    </details>
+  </section>
+
+  <section id="view-test" class="test">
+    <button id="self-test" type="button" class="quiet">一键检测</button>
+    <p id="test-summary" hidden></p>
+    <ul id="test-results"></ul>
+    <button id="share" type="button" class="quiet" hidden>生成分享图</button>
+    <canvas id="share-card" hidden></canvas>
+    <a id="share-download" download="guitu-test.png" hidden>保存图片</a>
+  </section>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

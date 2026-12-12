@@ -1,0 +1,26 @@
+[Unit]
+Description=Guitu node (guitu-proxy): browsers connect here; with -exit it is an entry node
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=guitu
+Group=guitu
+EnvironmentFile=/etc/guitu/node.env
+StateDirectory=guitu
+StateDirectoryMode=0750
+ExecStart=/opt/guitu/bin/guitu-proxy $GUITU_FLAGS
+Restart=on-failure
+RestartSec=2
+# -drain-timeout (30s by default) plus 10s for the last usage report, with room to spare.
+TimeoutStopSec=50
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

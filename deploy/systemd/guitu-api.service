@@ -1,0 +1,26 @@
+[Unit]
+Description=Guitu API (guitu-api): sign in, accounts, node credentials and usage
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=guitu
+Group=guitu
+EnvironmentFile=/etc/guitu/api.env
+WorkingDirectory=/var/lib/guitu
+StateDirectory=guitu
+StateDirectoryMode=0750
+ExecStart=/opt/guitu/bin/guitu-api $GUITU_FLAGS
+Restart=on-failure
+RestartSec=2
+# Every write is a transaction, so stopping mid request loses nothing that was answered.
+TimeoutStopSec=10
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

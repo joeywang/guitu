@@ -1,0 +1,319 @@
+import type { PopupMessage } from "./background";
+import type { State } from "./controller";
+import { durationLabel, earnedReasonLabel } from "./earned";
+import { errorLabel, lineSwitch, resultLabel, selfTestButtonLabel } from "./labels";
+import { routeLabel } from "./nodes";
+import { earnSummary, membershipEndsSoon, planLabel } from "./plan";
+import { drawShareCard } from "./drawsharecard";
+import { receiptLabel, receiptStatusLabel } from "./receipts";
+import { shareCard } from "./sharecard";
+
+const ERROR_TEXT: Record<string, string> = {
+  sign_in_required: "请先登录。",
+  wrong_code: "验证码不对或已过期，请重新获取。",
+  too_many_attempts: "验证码输错次数太多，请一小时后再试。",
+  too_many_requests: "操作太频繁，请稍后再试。",
+  invalid_email: "邮箱格式不对。",
+  proxy_taken: "另一个扩展正在控制浏览器的代理设置，线路没有生效。请先停用那个扩展，再重新开启。",
+  daily_cap_reached: "今天的免费流量用完了，明天自动恢复。",
+  mail_failed: "验证码发送失败，请稍后再试。",
+  invalid_report: "这次检测没有可以提交的结果。",
+  ad_limit_reached: "今天的广告次数用完了，明天可以再来。",
+  ads_not_offered: "你的会员还有很久，不需要看广告。",
+  ads_unavailable: "现在没有可看的广告，没有奖励。",
+  not_refundable: "这笔付款已经不能退款了。",
+  refund_failed: "退款没有成功，会员没有变化，请稍后再试。",
+};
+
+function element<T extends HTMLElement>(id: string): T {
+  return document.querySelector<T>(`#${id}`)!;
+}
+
+const views = {
+  email: element("view-email"),
+  code: element("view-code"),
+  main: element("view-main"),
+};
+const errorBox = element("error");
+
+function send(message: PopupMessage): Promise<State> {
+  return chrome.runtime.sendMessage(message);
+}
+
+function megabytes(bytes: number): string {
+  return `${(bytes / 1024 / 1024).toFixed(0)} MB`;
+}
+
+let shownTest: State["test"];
+let shownReferral: State["referral"];
+let shownReceiptRef: string | undefined;
+let refundArmed = false;
+
+function hideShareCard(): void {
+  element("share-card").hidden = true;
+  element("share-download").hidden = true;
+}
+
+function renderTest(state: State): void {
+  const summary = element("test-summary");
+  const list = element("test-results");
+  const test = state.test;
+  shownTest = test;
+  shownReferral = state.referral;
+  summary.hidden = !test;
+  element("self-test").textContent = selfTestButtonLabel(Boolean(test));
+  element("share").hidden = !test;
+  hideShareCard();
+  const reports = state.reports;
+  element("report-row").hidden = !test || !state.session || !reports?.available;
+  if (reports) {
+    element("report-offer").textContent =
+      `愿意的话，把这次结果计入公开状态页的汇总（只公开总数，不公开是谁），得 ${reports.reward_minutes} 分钟会员，每天一次。`;
+  }
+  if (!test) {
+    list.replaceChildren();
+    return;
+  }
+  const blocked = test.results.filter((result) => result.status === "blocked").map((result) => result.name);
+  if (test.viaNode) {
+    summary.textContent =
+      blocked.length > 0
+        ? `线路已开启，但 ${blocked.join("、")} 仍被识别为海外。我们不会假装它能用。`
+        : "以下是通过我们线路的实测结果。";
+  } else {
+    summary.textContent = "以下是你当前网络的直连结果（未经过我们的线路）。";
+  }
+  list.replaceChildren(
+    ...test.results.map((result) => {
+      const item = document.createElement("li");
+      const name = document.createElement("span");
+      name.textContent = result.name;
+      const status = document.createElement("span");
+      status.textContent = resultLabel(test.viaNode, result.status, result.millis);
+      status.className = result.status;
+      status.dataset.status = result.status;
+      item.dataset.service = result.id;
+      item.append(name, status);
+      return item;
+    }),
+  );
+}
+
+function show(name: keyof typeof views): void {
+  for (const [key, view] of Object.entries(views)) view.hidden = key !== name;
+}
+
+function renderError(state: State): void {
+  errorBox.hidden = !state.error;
+  errorBox.textContent = state.error
+    ? errorLabel(ERROR_TEXT[state.error] ?? `出错了：${state.error}`, state.wanted === true)
+    : "";
+}
+
+function renderSignIn(state: State): void {
+  if (state.pendingEmail) {
+    element("code-hint").textContent = `验证码已发送到 ${state.pendingEmail}`;
+    show("code");
+  } else {
+    const invite = element<HTMLInputElement>("invite");
+    if (invite.value === "" && state.pendingInvite) invite.value = state.pendingInvite;
+    show("email");
+  }
+}
+
+function render(state: State): void {
+  renderError(state);
+  element("toggle").hidden = !state.session;
+  renderTest(state);
+
+  if (!state.session) {
+    renderSignIn(state);
+    return;
+  }
+
+  show("main");
+  renderLine(state);
+  renderAccount(state);
+  renderAds(state);
+  renderReferral(state);
+  renderReceipt(state);
+  renderEarned(state);
+  renderWaysToEarn();
+}
+
+function renderLine(state: State): void {
+  const toggle = element<HTMLButtonElement>("toggle");
+  toggle.disabled = false;
+  const line = lineSwitch(state.enabled, state.wanted === true);
+  toggle.setAttribute("aria-pressed", String(line.pressed));
+  toggle.textContent = line.label;
+  element("headline").textContent = line.headline;
+  element("detail").textContent = state.enabled
+    ? "只有下面这些服务走我们的线路。是否真的解锁，点下面的一键检测。"
+    : "开启后，只有国内视频和音乐网站走我们的线路。";
+  const route = element("route");
+  route.textContent = state.enabled ? routeLabel(state.credential?.nodes ?? []) : "";
+  route.hidden = route.textContent === "";
+
+  element("services").hidden = Boolean(state.test);
+  element("services").replaceChildren(
+    ...state.services.map((service) => {
+      const item = document.createElement("li");
+      item.textContent = service.name;
+      return item;
+    }),
+  );
+}
+
+function renderAccount(state: State): void {
+  const account = state.account;
+  if (account) {
+    element("account-email").textContent = account.email;
+    element("account-plan").textContent = planLabel(account, Date.now() / 1000);
+    element("account-usage").textContent =
+      account.daily_cap_bytes === null
+        ? `今日已用 ${megabytes(account.used_today_bytes)}`
+        : `今日已用 ${megabytes(account.used_today_bytes)} / ${megabytes(account.daily_cap_bytes)}`;
+  }
+  element("upgrade-row").hidden = !account || !membershipEndsSoon(account, Date.now() / 1000);
+}
+
+function renderAds(state: State): void {
+  const ads = state.ads;
+  element("ad-row").hidden = !ads?.available;
+  if (ads) {
+    element("ad-offer").textContent = `自愿看一个广告，得 ${ads.reward_minutes} 分钟会员（今天还可 ${ads.left_today} 次）`;
+  }
+}
+
+function renderReferral(state: State): void {
+  const referral = state.referral;
+  element("referral").hidden = !referral;
+  if (referral) {
+    element("referral-code").textContent = referral.code;
+    element("referral-offer").textContent = `朋友用你的邀请码注册并真正用上后，你们各得 ${referral.reward_days} 天会员。`;
+    element("referral-counts").textContent = `已邀请 ${referral.invited} 位，已获得奖励 ${referral.rewarded} 次。`;
+  }
+}
+
+function renderReceipt(state: State): void {
+  const receipt = state.payments?.payments[0];
+  shownReceiptRef = receipt?.ref;
+  refundArmed = false;
+  element("receipt-row").hidden = !receipt;
+  if (receipt && state.payments) {
+    const status = receiptStatusLabel(receipt, state.payments.refund_days);
+    element("receipt").textContent = status ? `${receiptLabel(receipt)} · ${status}` : receiptLabel(receipt);
+    element("refund").hidden = !receipt.refundable;
+    element("refund").textContent = "申请退款";
+  }
+}
+
+function renderEarned(state: State): void {
+  const earned = state.earned;
+  element("earned").hidden = !earned || earned.entries.length === 0;
+  if (earned) {
+    element("earned").querySelector("summary")!.textContent = `已获得 ${durationLabel(earned.total_seconds)} · 查看记录`;
+    element("earned-list").replaceChildren(
+      ...earned.entries.map((entry) => {
+        const item = document.createElement("li");
+        const what = document.createElement("span");
+        const day = new Date(entry.at * 1000).toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
+        what.textContent = `${day} ${earnedReasonLabel(entry.reason)}`;
+        const amount = document.createElement("span");
+        amount.textContent = `+${durationLabel(entry.seconds)}`;
+        item.append(what, amount);
+        return item;
+      }),
+    );
+  }
+}
+
+/** Reads the rows the sections above have shown or hidden, so it runs after them. */
+function renderWaysToEarn(): void {
+  const freeWays = ["referral", "report-row", "ad-row"].filter((id) => !element(id).hidden).length;
+  element("earn").hidden = freeWays === 0 && element("upgrade-row").hidden;
+  element("earn").querySelector(":scope > summary")!.textContent = earnSummary(freeWays);
+}
+
+async function run(button: HTMLButtonElement, message: PopupMessage): Promise<void> {
+  button.disabled = true;
+  try {
+    render(await send(message));
+  } finally {
+    button.disabled = false;
+  }
+}
+
+element<HTMLFormElement>("form-email").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const email = element<HTMLInputElement>("email").value;
+  const invite = element<HTMLInputElement>("invite").value;
+  void run(element("send-code"), { type: "request-code", email, invite });
+});
+
+element<HTMLButtonElement>("copy-invite").addEventListener("click", (event) => {
+  const button = event.currentTarget as HTMLButtonElement;
+  const invite = shownReferral?.link ?? shownReferral?.code ?? "";
+  void navigator.clipboard.writeText(invite).then(() => {
+    button.textContent = "已复制";
+  });
+});
+
+element<HTMLButtonElement>("share").addEventListener("click", () => {
+  if (!shownTest) return;
+  const canvas = element<HTMLCanvasElement>("share-card");
+  drawShareCard(canvas, shareCard(shownTest, shownReferral));
+  canvas.hidden = false;
+  const download = element<HTMLAnchorElement>("share-download");
+  download.href = canvas.toDataURL("image/png");
+  download.hidden = false;
+});
+
+element<HTMLFormElement>("form-code").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const code = element<HTMLInputElement>("code").value;
+  void run(element("verify"), { type: "verify-code", code });
+});
+
+element<HTMLButtonElement>("toggle").addEventListener("click", (event) => {
+  const button = event.currentTarget as HTMLButtonElement;
+  const enabled = button.getAttribute("aria-pressed") !== "true";
+  element("headline").textContent = enabled ? "正在开启…" : "正在关闭…";
+  void run(button, { type: "set-enabled", enabled });
+});
+
+element<HTMLButtonElement>("self-test").addEventListener("click", (event) => {
+  const button = event.currentTarget as HTMLButtonElement;
+  button.textContent = "正在检测…";
+  void run(button, { type: "self-test" });
+});
+
+element<HTMLButtonElement>("upgrade").addEventListener("click", (event) => {
+  void run(event.currentTarget as HTMLButtonElement, { type: "upgrade", plan: "monthly" });
+});
+
+element<HTMLButtonElement>("refund").addEventListener("click", (event) => {
+  const button = event.currentTarget as HTMLButtonElement;
+  if (!shownReceiptRef) return;
+  if (!refundArmed) {
+    refundArmed = true;
+    button.textContent = "确认退款";
+    return;
+  }
+  void run(button, { type: "refund", ref: shownReceiptRef });
+});
+
+element<HTMLButtonElement>("contribute").addEventListener("click", (event) => {
+  void run(event.currentTarget as HTMLButtonElement, { type: "contribute-result" });
+});
+
+element<HTMLButtonElement>("watch-ad").addEventListener("click", (event) => {
+  void run(event.currentTarget as HTMLButtonElement, { type: "watch-ad" });
+});
+
+element<HTMLButtonElement>("sign-out").addEventListener("click", (event) => {
+  void run(event.currentTarget as HTMLButtonElement, { type: "sign-out" });
+});
+
+void send({ type: "get-state" }).then(render);

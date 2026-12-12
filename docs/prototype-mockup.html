@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Guitu prototype mockup</title>
+<style>
+  :root {
+    --bg: #f6f4ef; --surface: #ffffff; --ink: #1d2433; --muted: #667085;
+    --line: #e4e0d6; --brand: #c2410c; --brand-ink: #ffffff;
+    --ok: #15803d; --bad: #b91c1c; --warn-bg: #fef3c7; --warn-ink: #92400e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14171f; --surface: #1e2330; --ink: #eef0f4; --muted: #9aa3b5;
+      --line: #2e3545; --brand: #f97316; --brand-ink: #1a1206;
+      --ok: #4ade80; --bad: #f87171; --warn-bg: #3b2f0b; --warn-ink: #fcd34d;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.5 -apple-system, "PingFang SC", "Noto Sans SC", "Segoe UI", sans-serif; }
+  main { max-width: 1120px; margin: 0 auto; padding: 24px 16px 64px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 16px; margin: 40px 0 12px; color: var(--muted); font-weight: 600; }
+  p.note { color: var(--muted); margin: 0 0 8px; }
+  .row { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; }
+  .popup { width: 340px; max-width: 100%; background: var(--surface); border: 1px solid var(--line);
+    border-radius: 14px; padding: 16px; }
+  .cap { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+  .head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+  .logo { font-weight: 700; font-size: 17px; }
+  .logo span { color: var(--brand); }
+  .toggle { width: 46px; height: 26px; border-radius: 13px; background: var(--ok); position: relative; }
+  .toggle::after { content: ""; position: absolute; top: 3px; right: 3px; width: 20px; height: 20px;
+    border-radius: 50%; background: #fff; }
+  .lang { font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; }
+  .big { font-size: 19px; font-weight: 700; margin: 6px 0 2px; }
+  .btn { display: inline-block; padding: 9px 14px; border-radius: 9px; border: 1px solid var(--line);
+    background: transparent; color: var(--ink); font: inherit; font-weight: 600; text-align: center; }
+  .btn.primary { background: var(--brand); color: var(--brand-ink); border-color: var(--brand); }
+  .btn.block { display: block; width: 100%; margin-top: 14px; }
+  .btns { display: flex; gap: 8px; margin-top: 14px; }
+  .btns .btn { flex: 1; }
+  ul.svc { list-style: none; padding: 0; margin: 10px 0 0; }
+  ul.svc li { display: flex; justify-content: space-between; padding: 6px 0; border-top: 1px solid var(--line); }
+  .ok { color: var(--ok); font-weight: 600; } .bad { color: var(--bad); font-weight: 600; }
+  .wait { color: var(--muted); }
+  .meta { color: var(--muted); font-size: 13px; margin-top: 10px; }
+  .bar { height: 6px; background: var(--line); border-radius: 3px; margin-top: 6px; overflow: hidden; }
+  .bar i { display: block; height: 100%; width: 35%; background: var(--brand); }
+  .warn { background: var(--warn-bg); color: var(--warn-ink); border-radius: 9px; padding: 10px 12px; font-weight: 600; }
+  .hero { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 32px 24px; }
+  .hero h3 { font-size: 34px; line-height: 1.2; margin: 0 0 8px; }
+  .hero p { font-size: 17px; color: var(--muted); margin: 0 0 18px; }
+  .promises { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-top: 22px; }
+  .promises div { border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
+  .promises b { display: block; }
+  .tablewrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; }
+  table { border-collapse: collapse; width: 100%; min-width: 520px; }
+  th, td { text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; }
+  tr:last-child td { border-bottom: 0; }
+  td.num { font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Guitu (归途) prototype mockup</h1>
+  <p class="note">Static design mockup. All numbers are sample data, not measurements. Working name only.</p>
+
+  <h2>Extension popup: four states</h2>
+  <div class="row">
+    <div>
+      <div class="cap">A. First open, no account</div>
+      <div class="popup">
+        <div class="head"><div class="logo">归途 <span>Guitu</span></div><div class="lang">EN</div></div>
+        <div class="big">先测一下，能用再说</div>
+        <div class="meta">Test first. No account needed.</div>
+        <button class="btn primary block">一键检测</button>
+        <div class="meta" style="text-align:center">已有账号？登录</div>
+      </div>
+    </div>
+    <div>
+      <div class="cap">B. Self test running</div>
+      <div class="popup">
+        <div class="head"><div class="logo">归途 <span>Guitu</span></div><div class="lang">EN</div></div>
+        <div class="big">正在检测…</div>
+        <ul class="svc">
+          <li><span>B站</span><span class="ok">✓ 可播放 · 6.2 Mbps</span></li>
+          <li><span>网易云音乐</span><span class="ok">✓ 可播放</span></li>
+          <li><span>QQ音乐</span><span class="wait">检测中…</span></li>
+          <li><span>腾讯视频</span><span class="wait">等待</span></li>
+          <li><span>优酷</span><span class="wait">等待</span></li>
+          <li><span>爱奇艺</span><span class="wait">等待</span></li>
+        </ul>
+      </div>
+    </div>
+    <div>
+      <div class="cap">C. On and working</div>
+      <div class="popup">
+        <div class="head"><div class="logo">归途 <span>Guitu</span></div><div class="toggle" aria-label="on"></div></div>
+        <div class="big">5 / 6 个服务可用</div>
+        <ul class="svc">
+          <li><span>B站 · 网易云 · QQ音乐</span><span class="ok">✓</span></li>
+          <li><span>腾讯视频 · 优酷</span><span class="ok">✓</span></li>
+          <li><span>爱奇艺</span><span class="bad">✗ 今天不可用</span></li>
+        </ul>
+        <div class="meta">上海节点 · 延迟 182 ms</div>
+        <div class="meta">今日视频 0:42 / 2:00（免费）</div>
+        <div class="bar"><i></i></div>
+        <div class="btns"><button class="btn">重新检测</button><button class="btn primary">升级会员</button></div>
+      </div>
+    </div>
+    <div>
+      <div class="cap">D. Honest failure</div>
+      <div class="popup">
+        <div class="head"><div class="logo">归途 <span>Guitu</span></div><div class="toggle" aria-label="on"></div></div>
+        <div class="warn">爱奇艺今天不可用</div>
+        <div class="meta">我们的节点被限制，正在修复。预计恢复：今晚。</div>
+        <div class="meta"><b>会员已自动延长 1 天。</b></div>
+        <div class="btns"><button class="btn">查看状态页</button><button class="btn">申请退款</button></div>
+      </div>
+    </div>
+  </div>
+
+  <h2>Public status page</h2>
+  <div class="tablewrap">
+    <table>
+      <thead><tr><th>服务</th><th>状态</th><th>上海节点</th><th>广州节点</th><th>过去 7 天可用率</th></tr></thead>
+      <tbody>
+        <tr><td>B站</td><td class="ok">可用</td><td class="num">6.2 Mbps</td><td class="num">5.8 Mbps</td><td class="num">99.6%</td></tr>
+        <tr><td>网易云音乐</td><td class="ok">可用</td><td class="num">正常</td><td class="num">正常</td><td class="num">99.9%</td></tr>
+        <tr><td>QQ音乐</td><td class="ok">可用</td><td class="num">正常</td><td class="num">正常</td><td class="num">99.8%</td></tr>
+        <tr><td>腾讯视频</td><td class="ok">可用</td><td class="num">5.1 Mbps</td><td class="num">4.9 Mbps</td><td class="num">98.7%</td></tr>
+        <tr><td>优酷</td><td class="ok">可用</td><td class="num">4.4 Mbps</td><td class="num">4.6 Mbps</td><td class="num">98.2%</td></tr>
+        <tr><td>爱奇艺</td><td class="bad">不可用</td><td class="num">被限制</td><td class="num">被限制</td><td class="num">91.3%</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2>Landing page hero</h2>
+  <div class="hero">
+    <h3>能用再付钱。</h3>
+    <p>海外看B站、听网易云。一键检测哪些能用，会员零广告，两步就能取消。</p>
+    <div class="btns" style="max-width:420px">
+      <button class="btn primary">添加到 Chrome</button>
+      <button class="btn">先检测一下</button>
+    </div>
+    <div class="promises">
+      <div><b>先检测，再付费</b>不用注册，先看在你那里能不能用。</div>
+      <div><b>会员零广告</b>免费版也没有广告，只有时长限制。</div>
+      <div><b>两步取消与退款</b>入口就在插件里，7 天内全额退。</div>
+    </div>
+  </div>
+</main>
+</body>
+</html>

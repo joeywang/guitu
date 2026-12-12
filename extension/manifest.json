@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "name": "归途 Guitu (prototype)",
+  "version": "0.1.0",
+  "description": "Routes a short published list of Chinese video and music sites through Guitu's own servers. Prototype build.",
+  "minimum_chrome_version": "120",
+  "permissions": ["proxy", "storage", "alarms", "webRequest", "webRequestAuthProvider"],
+  "host_permissions": [
+    "http://127.0.0.1:8787/*",
+    "*://*.bilibili.com/*",
+    "*://*.biliapi.net/*",
+    "*://*.biliapi.com/*",
+    "*://*.bilivideo.com/*",
+    "*://*.bilivideo.cn/*",
+    "*://music.163.com/*",
+    "*://*.music.163.com/*",
+    "*://*.music.126.net/*",
+    "*://y.qq.com/*",
+    "*://*.y.qq.com/*",
+    "*://*.qqmusic.qq.com/*"
+  ],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_popup": "popup.html", "default_title": "归途 Guitu" }
+}
