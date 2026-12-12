@@ -11,6 +11,8 @@ public final class Tunnel extends VpnService {
     private native boolean startBridge(int fd, String auth);
     private native void stopBridge();
     private final Handler timer = new Handler(Looper.getMainLooper());
+    private final Expiry expiry = new Expiry(System::currentTimeMillis, timer::postDelayed,
+            () -> timer.removeCallbacksAndMessages(null), this::stopSelf);
     static volatile String state = "Disconnected";
     static volatile boolean active;
 
@@ -39,7 +41,7 @@ public final class Tunnel extends VpnService {
             }
             active = true;
             state = "VPN active · " + apps.size() + " selected · ends " + android.text.format.DateFormat.format("HH:mm", until);
-            timer.postDelayed(this::stopSelf, until - System.currentTimeMillis());
+            expiry.start(until);
         } catch (Exception error) {
             state = "VPN failed. Check permission and app selection.";
             stopSelf();
@@ -48,7 +50,7 @@ public final class Tunnel extends VpnService {
     }
     @Override public void onRevoke() { stopSelf(); }
     @Override public void onDestroy() {
-        timer.removeCallbacksAndMessages(null);
+        expiry.cancel();
         stopBridge();
         if (active) state = "Disconnected";
         active = false;

@@ -10,6 +10,8 @@ mkdir -p out
 work=$(mktemp -d "$PWD/out/build.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work"/{java,dex,lib/arm64-v8a,lib/x86_64,assets/licenses}
+javac --release 8 -d "$work/test" src/Expiry.java test/ExpiryTest.java
+java -cp "$work/test" org.guitu.preview.ExpiryTest
 for target in arm64:arm64-v8a:aarch64 amd64:x86_64:x86_64; do
   IFS=: read -r arch abi cpu <<< "$target"
   GOOS=android GOARCH="$arch" CGO_ENABLED=1 CC="$llvm/$cpu-linux-android28-clang" \
