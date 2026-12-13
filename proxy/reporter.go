@@ -6,7 +6,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"sort"
 	"time"
@@ -19,12 +21,16 @@ type Reporter struct {
 	URL    string
 	Token  string
 	Client *http.Client
-	// MaxAttempts is how often one report is tried before it is given up; zero means DefaultReportAttempts.
+	// MaxAttempts is how often one report is tried before it is set aside; zero means DefaultReportAttempts.
 	MaxAttempts int
 
 	// unconfirmed are reports the API has not acknowledged, oldest first; any may have been saved, so each is resent as it was.
-	unconfirmed  []usageBatch
-	restoredPath string
+	unconfirmed    []usageBatch
+	restoredPath   string
+	restoredDigest [32]byte
+	failedPath     string
+	checkpoint     string
+	parked         []keptBatch // Only when persistence was explicitly disabled.
 }
 
 type usageBatch struct {
@@ -32,6 +38,7 @@ type usageBatch struct {
 	id       string
 	usage    map[string]int64
 	attempts int
+	reason   string
 }
 
 // DefaultReportAttempts allows about one hour at one attempt per minute.
@@ -43,18 +50,19 @@ func (r *Reporter) Flush(ctx context.Context) error {
 	if err := r.sendPending(ctx); err != nil {
 		return err
 	}
+	var cleanup error
 	if r.restoredPath != "" {
-		if err := removeCheckpoint(r.restoredPath); err != nil {
-			return err
-		}
-		r.restoredPath = ""
+		cleanup = r.cleanup()
 	}
 	r.collect()
-	return r.sendPending(ctx)
+	return errors.Join(cleanup, r.sendPending(ctx))
 }
 
 func (r *Reporter) sendPending(ctx context.Context) error {
 	for len(r.unconfirmed) > 0 {
+		if r.unconfirmed[0].reason != "" {
+			return r.setAside()
+		}
 		if err := r.send(ctx, r.unconfirmed[0]); err != nil {
 			return r.noteFailure(err)
 		}
@@ -77,24 +85,45 @@ func (r *Reporter) collect() {
 	}
 }
 
-// noteFailure counts a failed attempt at the oldest unconfirmed report and gives the report up once it has
-// had its attempts, so one report the API never accepts cannot hold back every later one.
+var invalidDay = errors.New("invalid_usage_day")
+
+// Retry service errors on the normal flush cadence. Only a specific API
+// rejection can bypass the retry budget. Never persist raw response bodies.
 func (r *Reporter) noteFailure(cause error) error {
-	oldest := &r.unconfirmed[0]
-	oldest.attempts++
+	b := &r.unconfirmed[0]
+	b.attempts++
 	limit := r.MaxAttempts
-	if limit == 0 {
+	if limit <= 0 {
 		limit = DefaultReportAttempts
 	}
-	if oldest.attempts < limit {
+	switch {
+	case errors.Is(cause, invalidDay):
+		b.reason = invalidDay.Error()
+	case b.attempts >= limit:
+		b.reason = "attempts_exhausted"
+	default:
 		return cause
 	}
-	var lost int64
-	for _, n := range oldest.usage {
-		lost += n
+	return errors.Join(cause, r.setAside())
+}
+
+// Stop this flush even after isolation: at most one rejection per tick during an outage.
+func (r *Reporter) setAside() error {
+	b := r.unconfirmed[0].kept()
+	location := "memory only (configure -unsent-usage for durability)"
+	if r.checkpoint != "" {
+		location = r.checkpoint + ".rejected-" + rand.Text()
+		if err := writeBatches(location, []keptBatch{b}); err != nil {
+			return fmt.Errorf("cannot preserve rejected usage; queue retained: %w", err)
+		}
+	} else {
+		if len(r.parked) >= DefaultReportAttempts {
+			return errors.New("usage recovery buffer full; queue retained; configure -unsent-usage")
+		}
+		r.parked = append(r.parked, b)
 	}
 	r.unconfirmed = r.unconfirmed[1:]
-	return fmt.Errorf("usage report given up after %d attempts, %d bytes not counted: %w", limit, lost, cause)
+	return fmt.Errorf("usage set aside after %d attempts (%s): %s", b.Attempts, b.Reason, location)
 }
 
 func (r *Reporter) send(ctx context.Context, batch usageBatch) error {
@@ -121,6 +150,14 @@ func (r *Reporter) send(ctx context.Context, batch usageBatch) error {
 		return err
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusBadRequest {
+		var reply struct {
+			Error string `json:"error"`
+		}
+		if json.NewDecoder(io.LimitReader(response.Body, 1024)).Decode(&reply) == nil && reply.Error == invalidDay.Error() {
+			return invalidDay
+		}
+	}
 	if response.StatusCode >= 300 {
 		return fmt.Errorf("usage report answered %d", response.StatusCode)
 	}
