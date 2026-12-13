@@ -32,7 +32,16 @@ make deploy HOST=user@host ROLE=node
 
 On a restart systemd sends SIGTERM. The node and the exit then stop taking connections, give open tunnels up to `-drain-timeout` (30s) to end, and cut what is left; the node then sends a last usage report. Each unit's `TimeoutStopSec` is longer than that; raise both together.
 
-The listener closes when the drain starts. On a host that is the only node, new tunnels are refused for the whole drain, so the example sets `-drain-timeout 5s`; with two or more nodes, browsers move to another node and the default 30s lets more tunnels finish. Usage the API did not acknowledge by the end of the stop is written to `-unsent-usage` (`/var/lib/guitu/unsent-usage.json`) and sent after the next start under its original batch identifiers, so the API counts it once. The API remembers identifiers for a day, so a node down longer than that could count a report twice if its acknowledgement was lost. New tunnels move to another exit while an exit restarts, so restart exits one at a time. The API stops at once: every write is a transaction.
+The listener closes when the drain starts. On a host that is the only node, new tunnels are refused for the whole drain, so the example sets `-drain-timeout 5s`; with two or more nodes, browsers move to another node and the default 30s lets more tunnels finish.
+
+With `-unsent-usage` configured (`/var/lib/guitu/unsent-usage.json` in the example), an orderly stop saves pending reports if the checkpoint write succeeds. After restart, retries retain the original batch IDs, dates and attempt counts. The default retry budget is 60 attempts per report; a crash can lose usage not yet checkpointed. Future UTC dates are rejected until the API clock catches up.
+
+- If the API already committed a report but the acknowledgement was lost, a retry with the same nonempty batch ID adds no bytes as long as the API database retains that ID. There is no time limit on replay protection.
+- If the API never committed the report, the retry is its first delivery. The API counts the bytes for the reported UTC day, or the day of receipt for an undated report.
+
+Allow for one row in `usage_batches` per distinct nonempty ID. If the database is lost or restored from a backup missing the ID, the API cannot recognize that replay. Reports without IDs cannot be deduplicated.
+
+New tunnels move to another exit while an exit restarts, so restart exits one at a time. The API stops at once: every write is a transaction.
 
 ## Roll back
 
