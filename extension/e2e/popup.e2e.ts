@@ -25,6 +25,10 @@ const test = base.extend<{ popup: Popup }>({
     });
     try {
       const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker"));
+      // A serviceworker event can precede onInstalled. Wait until that listener
+      // has scheduled renewal and issued its resume read before seeding a route.
+      await expect.poll(() => worker.evaluate(async () =>
+        Boolean(await chrome.alarms.get("renew-credential")))).toBe(true);
       const page = await context.newPage();
       const errors: string[] = [];
       page.on("pageerror", (e) => errors.push(e.message));
