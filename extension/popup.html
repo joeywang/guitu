@@ -60,7 +60,7 @@
 <body>
   <header>
     <div class="logo">归途 <span>Guitu</span></div>
-    <button id="toggle" type="button" aria-pressed="false" disabled>开启</button>
+    <button id="toggle" type="button" disabled>正在读取线路状态…</button>
   </header>
   <div id="error" role="alert" hidden></div>
 
@@ -99,6 +99,7 @@
       <div><span id="account-email"></span><button id="sign-out" type="button" class="quiet">退出</button></div>
       <div id="account-plan"></div>
       <div id="account-usage"></div>
+      <p id="payment-sync" role="status" hidden></p>
       <div id="receipt-row" hidden><span id="receipt"></span><button id="refund" type="button" class="quiet">申请退款</button></div>
       <section id="refund-review" hidden>
         <p id="refund-terms"></p>
@@ -108,6 +109,8 @@
         </div>
       </section>
     </div>
+    <p id="reward-sync" role="status" hidden></p>
+    <button id="sync-retry" class="quiet" type="button" hidden>重新同步</button>
     <details id="earn" class="earn">
       <summary></summary>
       <div id="referral" class="way" hidden>

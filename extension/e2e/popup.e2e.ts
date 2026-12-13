@@ -97,6 +97,97 @@ for (const age of [60, 8 * 86400, undefined]) {
   });
 }
 
+for (const path of ["/earned", "/reports", "/ads", "/referral", "/payments"]) {
+  test(`stop before releasing ${path}`, async ({ popup }) => {
+    const { api, page, calls } = popup;
+    const respond = api[path];
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    api[path] = async (r) => { await held; await respond(r); };
+    try {
+      await popup.open({ ...signedIn, enabled: true });
+      await expect.poll(() => calls.includes(path)).toBe(true);
+      await expect(page.locator("#headline")).toHaveText("线路已开启");
+      await expect(page.locator("#toggle")).toHaveText("关闭");
+      await page.click("#toggle");
+      await expect(page.locator("#headline")).toHaveText("未开启");
+      expect(await page.evaluate(async () => (await chrome.storage.local.get("state")).state.enabled)).toBe(false);
+    } finally {
+      release();
+    }
+    await expect(page.locator("#sync-retry")).toBeHidden();
+    await expect.poll(() => page.evaluate(async () => (await chrome.storage.local.get("state")).state.loading)).toEqual([]);
+    await expect(page.locator("#toggle")).toHaveText("开启");
+  });
+}
+
+test("refresh updates counts even when the invitation code is unchanged", async ({ popup }) => {
+  const { page, api } = popup;
+  const referral = { code: invite, invited: 1, rewarded: 0, reward_days: 7, earned_seconds: 0 };
+  api["/referral"] = (r) => r.fulfill({ json: { ...referral, invited: 5 } });
+  await popup.open({ ...signedIn, referral });
+  await page.click("#earn > summary");
+  await expect(page.locator("#referral-counts")).toContainText("已邀请 5 位");
+});
+
+test("reward timeout has a local retry without blocking the line", async ({ popup }) => {
+  const { api, page } = popup;
+  const respond = api["/earned"];
+  api["/earned"] = () => new Promise(() => {});
+  await popup.open(signedIn);
+  await expect(page.locator("#reward-sync")).toContainText("正在读取");
+  await expect(page.locator("#toggle")).toBeEnabled();
+  await expect(page.locator("#reward-sync")).toContainText("暂不可用", { timeout: 22000 });
+  api["/earned"] = respond;
+  await page.click("#sync-retry");
+  await expect(page.locator("#reward-sync")).toBeHidden();
+});
+
+test("independent membership and receipt recovery, expiry and sign-out", async ({ popup }) => {
+  const { page, api, calls } = popup;
+  const now = Math.floor(Date.now() / 1000);
+  await page.clock.install({ time: new Date(now * 1000) });
+  const member = { ...free, plan: "member", member_until: now + 45, daily_cap_bytes: null } as const;
+  const receipt = { ref: "current", plan: "monthly", amount_cents: 399, days: 30,
+    status: "paid", paid_at: now - 7 * 86400 + 45, refundable: true } as const;
+  const failure = (r: Route) => r.fulfill({ status: 503, json: { error: "offline" } });
+  api["/me"] = api["/payments"] = failure;
+  api["/auth/signout"] = (r) => r.fulfill({ status: 204 });
+  await popup.open({ ...signedIn, account: { ...member, member_until: now - 3600 },
+    payments: { payments: [{ ...receipt, paid_at: now - 9 * 86400 }], refund_days: 7 } });
+  const plan = page.locator("#account-plan");
+  const retry = page.locator("#sync-retry");
+  await expect(plan).toHaveText("暂时无法确认会员状态");
+  await expect(page.locator("#payment-sync")).toContainText("无法确认退款资格");
+  await expect(page.locator("#receipt")).toContainText("上次同步");
+  await expect(page.locator("#refund")).toBeHidden();
+  api["/me"] = (r) => r.fulfill({ json: member });
+  await retry.click();
+  await expect(plan).toContainText("还剩不到 1 分钟");
+  await expect(page.locator("#payment-sync")).toContainText("无法确认退款资格");
+  await expect(page.locator("#refund")).toBeHidden();
+  api["/me"] = failure;
+  api["/payments"] = (r) => r.fulfill({ json: { payments: [receipt], refund_days: 7 } });
+  await retry.click();
+  await expect(plan).toHaveText("暂时无法确认会员状态");
+  await expect(page.locator("#payment-sync")).toBeHidden();
+  await expect(page.locator("#refund")).toBeVisible();
+  api["/me"] = (r) => r.fulfill({ json: member });
+  await retry.click();
+  await expect(plan).toContainText("还剩不到 1 分钟");
+  await expect(retry).toBeHidden();
+  await page.click("#refund");
+  await page.clock.fastForward(46000);
+  await expect(plan).toHaveText("暂时无法确认会员状态");
+  await expect(page.locator("#refund-review")).toBeHidden();
+  await expect(page.locator("#refund")).toBeHidden();
+  await expect(retry).toBeVisible();
+  await page.click("#sign-out");
+  await expect(page.locator("#view-email")).toBeVisible();
+  await expect(retry).toBeHidden();
+  expect(calls).not.toContain("/payments/refund");
+});
+
 test("correct address after reopening a rejected code, preserving the invitation", async ({ popup }) => {
   const { page, open, api, calls } = popup;
   await open();
@@ -244,8 +335,8 @@ test("quota reset: explain the UTC boundary and clear the old warning on reopen"
 
 test("refund decision: cancel without submitting, then confirm once and show pending and final states", async ({ popup }) => {
   const { page, open, api, calls } = popup;
-  const receipt = { ref: "order-2", plan: "yearly", amount_cents: 3499, days: 365, paid_at: 123 };
-  const older = { ...receipt, ref: "order-1", plan: "monthly", amount_cents: 399, days: 30, paid_at: 100 };
+  const receipt = { ref: "order-2", plan: "yearly", amount_cents: 3499, days: 365, paid_at: Math.floor(Date.now() / 1000) - 60 };
+  const older = { ...receipt, ref: "order-1", plan: "monthly", amount_cents: 399, days: 30, paid_at: receipt.paid_at - 60 };
   let status = "paid";
   let submitted;
   api["/me"] = (r) => r.fulfill({ json: status === "refunded" ? free : {

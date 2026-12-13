@@ -1068,6 +1068,88 @@ describe("controller", () => {
 
     const untilWaiting = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+    it.each(["fetchReferral", "fetchAds", "fetchReportOffer", "fetchEarned", "fetchPayments"] as const)(
+      "disconnect completes before %s returns", async (key) => {
+        const controller = await signedIn(f);
+        await controller.enable();
+        const { held, open } = gate();
+        const read = f.api[key];
+        Object.assign(f.api, { [key]: async (session: string) => { await held; return read(session); } });
+        const refresh = controller.refreshAccount();
+        await untilWaiting();
+        const stop = controller.disable();
+        await untilWaiting();
+        const offBeforeRelease = f.pac === null && !f.state?.enabled;
+        open();
+        await Promise.all([stop, refresh]);
+        expect(offBeforeRelease).toBe(true);
+        expect((await controller.current()).enabled).toBe(false);
+      },
+    );
+
+    it("lets disconnect win during a plan change even before the credential arrives", async () => {
+      const controller = await signedIn(f);
+      await controller.enable();
+      const { held, open } = gate();
+      f.nextAccount = { ...account, plan: "member", member_until: 5000 };
+      f.credentialGate = held;
+      const refresh = controller.refreshAccount();
+      await untilWaiting();
+      expect(f.credentialSessions).toHaveLength(2);
+      const stop = controller.disable();
+      await untilWaiting();
+      const off = f.pac === null;
+      open();
+      await Promise.all([stop, refresh]);
+      expect(off).toBe(true);
+      expect(f.state?.enabled).toBe(false);
+      expect(f.state?.account?.plan).toBe("member");
+    });
+
+    it("keeps a newer connection when a previous plan refresh finally completes", async () => {
+      const controller = await signedIn(f);
+      await controller.enable();
+      const { held, open } = gate();
+      f.nextAccount = { ...account, plan: "member", member_until: 5000 };
+      f.api.fetchCredential = async () => { await held; return credential(2100, "earlier"); };
+      const refresh = controller.refreshAccount();
+      await untilWaiting();
+      await controller.disable();
+      f.api.fetchCredential = async () => credential(2500, "newer");
+      await controller.enable();
+      open();
+      await refresh;
+      expect(f.state?.credential?.expires_at).toBe(2500);
+      expect(f.state?.account?.plan).toBe("member");
+    });
+
+    it("discards older reads across a newer refresh and sign-out", async () => {
+      const controller = await signedIn(f);
+      const { held, open } = gate();
+      const original = f.api.fetchAccount;
+      f.api.fetchAccount = async () => { await held; return account; };
+      const old = controller.refreshAccount();
+      await untilWaiting();
+      f.api.fetchAccount = original;
+      f.nextAccount = { ...account, used_today_bytes: 99 };
+      const newer = controller.refreshAccount();
+      await untilWaiting();
+      expect(f.state?.account?.used_today_bytes).toBe(99);
+      open();
+      await old;
+      await newer;
+      expect(f.state?.account?.used_today_bytes).toBe(99);
+
+      const late = gate();
+      f.accountGate = late.held;
+      const pending = controller.refreshAccount();
+      await untilWaiting();
+      await controller.signOut();
+      late.open();
+      await pending;
+      expect(f.state?.account).toBeUndefined();
+    });
+
     async function switchedOnNearExpiry() {
       const controller = await signedIn(f);
       f.nextCredential = credential(1100);
@@ -1172,6 +1254,18 @@ describe("controller", () => {
   describe("receipts and refunds", () => {
     const member: Account = { ...account, plan: "member", daily_cap_bytes: null, member_until: 5000 };
     const refunded: Receipts = { ...receipts, payments: [{ ...receipts.payments[0], status: "refunded", refundable: false }] };
+
+    it("does not submit a cached refund after a payment lookup failure or window expiry", async () => {
+      const controller = await signedIn(f);
+      f.nextPayments = new Error("offline");
+      await controller.refreshAccount();
+      await controller.refund("pay-1");
+      f.nextPayments = receipts;
+      await controller.refreshAccount();
+      f.clock += 9 * 86400;
+      await controller.refund("pay-1");
+      expect(f.refunds).toEqual([]);
+    });
 
     it("knows the account's payments after sign in", async () => {
       const state = await (await signedIn(f)).current();
@@ -1350,6 +1444,17 @@ describe("controller", () => {
   });
 
   describe("refreshAccount", () => {
+    it("tracks account and receipt errors independently and clears them on recovery", async () => {
+      const controller = await signedIn(f);
+      f.api.fetchAccount = async () => { throw new Error("offline"); };
+      f.nextPayments = new Error("offline");
+      expect((await controller.refreshAccount()).unavailable).toMatchObject({ account: true, payments: true });
+      f.api.fetchAccount = async () => account;
+      expect((await controller.refreshAccount()).unavailable).toMatchObject({ account: false, payments: true });
+      f.nextPayments = receipts;
+      expect((await controller.refreshAccount()).unavailable?.payments).toBe(false);
+    });
+
     it("keeps each way to earn it could not read again", async () => {
       const controller = await signedIn(f);
       const failed = new Error("offline");
@@ -1374,8 +1479,8 @@ describe("controller", () => {
 
       const state = await controller.refreshAccount();
 
-      expect(state).toEqual(before);
-      expect(f.state).toBe(before);
+      expect(state).toEqual({ ...before, unavailable: { ...before?.unavailable, account: true } });
+      expect(f.state).toEqual(state);
     });
   });
 });

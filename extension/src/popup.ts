@@ -1,11 +1,11 @@
 import type { PopupMessage } from "./background";
-import type { State } from "./controller";
+import { SECTIONS, type State } from "./controller";
 import { durationLabel, earnedReasonLabel } from "./earned";
 import { errorLabel, lineSwitch, resultLabel, selfTestButtonLabel } from "./labels";
 import { routeLabel } from "./nodes";
 import { earnSummary, membershipEndsSoon, planLabel } from "./plan";
 import { drawShareCard } from "./drawsharecard";
-import { receiptLabel, receiptStatusLabel } from "./receipts";
+import { refundableRef, receiptLabel, receiptStatusLabel } from "./receipts";
 import { isFresh, TEST_WINDOW } from "./selftest";
 import { shareCard } from "./sharecard";
 
@@ -88,9 +88,10 @@ function renderTest(state: State): void {
       if (state.session) renderWaysToEarn();
     }, (shownTest.at + TEST_WINDOW) * 1000 - Date.now() + 1);
   }
-  shownReferral = state.referral;
+
   summary.hidden = !test;
-  element("self-test").textContent = selfTestButtonLabel(Boolean(test));
+  const checking = element<HTMLButtonElement>("self-test").disabled;
+  element("self-test").textContent = checking ? "正在检测…" : selfTestButtonLabel(Boolean(test));
   element("share").hidden = !shownTest;
   hideShareCard();
   const reports = state.reports;
@@ -107,7 +108,7 @@ function renderTest(state: State): void {
   const when = Number.isSafeInteger(test.at) && test.at > 0 && Number.isFinite(measured.getTime())
     ? measured.toLocaleString("zh-CN") : "时间未知";
   const note = test.retry === "failed" ? "本次检测失败，以下是上次结果。"
-    : shownTest ? "" : "仅供参考，请重新检测。";
+    : checking ? "正在检测…" : shownTest ? "" : "仅供参考，请重新检测。";
   summary.textContent = `${note}上次检测：${when} · ${test.viaNode ? "归途线路" : "直连"}`;
   list.replaceChildren(
     ...test.results.map((result) => {
@@ -164,6 +165,8 @@ function render(state: State): void {
   element("toggle").hidden = !state.session;
   renderTest(state);
   renderReferral(state);
+  renderReceipt(state);
+  window.clearTimeout(accountTimer);
 
   if (!state.session) {
     renderSignIn(state);
@@ -174,7 +177,6 @@ function render(state: State): void {
   renderLine(state);
   renderAccount(state);
   renderAds(state);
-  renderReceipt(state);
   renderEarned(state);
   renderWaysToEarn();
 }
@@ -203,17 +205,36 @@ function renderLine(state: State): void {
   );
 }
 
+let accountTimer: number | undefined;
+let paymentTimer: number | undefined;
+
 function renderAccount(state: State): void {
   const account = state.account;
-  if (account) {
-    element("account-email").textContent = account.email;
-    element("account-plan").textContent = planLabel(account, Date.now() / 1000);
-    element("account-usage").textContent =
-      account.daily_cap_bytes === null
-        ? `今日已用 ${megabytes(account.used_today_bytes)}`
-        : `今日已用 ${megabytes(account.used_today_bytes)} / ${megabytes(account.daily_cap_bytes)}`;
+  const now = Date.now() / 1000;
+  const loading = state.loading ?? [];
+  const failed = state.unavailable ?? {};
+  const expired = account?.plan === "member" && !((account.member_until ?? 0) > now);
+  const unknown = !account || failed.account || expired;
+  element("account-email").textContent = account?.email ?? "";
+  element("account-plan").textContent = loading.includes("account") ? "正在读取会员状态…"
+    : unknown ? "暂时无法确认会员状态" : planLabel(account, now);
+  element("account-usage").textContent = !account || loading.includes("account") || failed.account ? ""
+    : account.daily_cap_bytes === null ? `今日已用 ${megabytes(account.used_today_bytes)}`
+    : `今日已用 ${megabytes(account.used_today_bytes)} / ${megabytes(account.daily_cap_bytes)}`;
+  element("upgrade-row").hidden = unknown || loading.includes("account") || !membershipEndsSoon(account, now);
+  if (account?.member_until && account.member_until > now && account.plan === "member") {
+    accountTimer = window.setTimeout(() => {
+      renderAccount(state);
+      renderWaysToEarn();
+    }, Math.min(60000, (account.member_until - now) * 1000 + 1));
   }
-  element("upgrade-row").hidden = !account || !membershipEndsSoon(account, Date.now() / 1000);
+  const rewards = ["ads", "earned", "referral", "reports"] as const;
+  const wait = rewards.some((key) => loading.includes(key));
+  const unavailable = rewards.some((key) => failed[key]);
+  element("reward-sync").hidden = !wait && !unavailable;
+  element("reward-sync").textContent = wait ? "正在读取奖励…" : "部分奖励暂不可用。";
+  element("sync-retry").hidden = !SECTIONS.some((key) => !loading.includes(key) &&
+    (failed[key] || (key === "account" && unknown)));
 }
 
 function renderAds(state: State): void {
@@ -227,10 +248,13 @@ function renderAds(state: State): void {
 function renderReferral(state: State): void {
   const referral = state.referral;
   element("referral").hidden = !referral;
-  element("copy-status").textContent = "";
-  const manual = element<HTMLInputElement>("manual-invite");
-  manual.hidden = true;
-  manual.value = "";
+  if (!referral || shownReferral?.code !== referral.code || shownReferral.link !== referral.link) {
+    shownReferral = referral;
+    element("copy-status").textContent = "";
+    const manual = element<HTMLInputElement>("manual-invite");
+    manual.hidden = true;
+    manual.value = "";
+  }
   if (referral) {
     element("copy-invite").textContent = referral.link ? "复制链接" : "复制邀请码";
     element("referral-code").textContent = referral.code;
@@ -241,13 +265,24 @@ function renderReferral(state: State): void {
 
 function renderReceipt(state: State): void {
   const receipt = state.payments?.payments[0];
-  shownReceiptRef = receipt?.refundable ? receipt.ref : undefined;
-  refundReview.hidden = true;
+  window.clearTimeout(paymentTimer);
+  const loading = state.loading?.includes("payments");
+  const stale = loading || state.unavailable?.payments !== false;
+  element("payment-sync").hidden = !stale;
+  element("payment-sync").textContent = loading ? "正在读取订单…" : "订单暂不可用，无法确认退款资格。";
+  const now = Date.now() / 1000;
+  const ref = stale ? undefined : refundableRef(state.payments, now);
+  if (!ref || ref !== shownReceiptRef) refundReview.hidden = true;
+  shownReceiptRef = ref;
   element("receipt-row").hidden = !receipt;
+  element("refund").hidden = !ref || !refundReview.hidden;
   if (receipt && state.payments) {
-    const status = receiptStatusLabel(receipt, state.payments.refund_days);
+    if (ref) {
+      const end = receipt.paid_at + state.payments.refund_days * 86400;
+      paymentTimer = window.setTimeout(() => renderReceipt(state), Math.min(86400000, (end - now) * 1000 + 1));
+    }
+    const status = stale ? "上次同步" : receiptStatusLabel({ ...receipt, refundable: Boolean(ref) }, state.payments.refund_days);
     element("receipt").textContent = status ? `${receiptLabel(receipt)} · ${status}` : receiptLabel(receipt);
-    element("refund").hidden = !receipt.refundable;
     element("refund-terms").textContent =
       `退款项目：${receiptLabel(receipt)}。退款成功后将扣除本次购买的 ${receipt.days} 天会员，保留已获得的奖励时长。每个账号只能退款一次。`;
   }
@@ -285,6 +320,7 @@ async function run(button: HTMLButtonElement, message: PopupMessage): Promise<vo
   buttons.forEach((item) => (item.disabled = true));
   try {
     const state = await send(message);
+    if (message.type === "self-test") button.disabled = false;
     render(state);
     if (state.pendingEmail && views.code.contains(button)) {
       if (message.type === "request-code" && !state.error) {
@@ -411,4 +447,16 @@ element<HTMLButtonElement>("sign-out").addEventListener("click", (event) => {
   void run(event.currentTarget as HTMLButtonElement, { type: "sign-out" });
 });
 
-void send({ type: "get-state" }).then(render);
+// Render the stored switch first. Refresh writes arrive independently, including while a request is stalled.
+chrome.storage.local.onChanged.addListener(({ state }) => {
+  if (state?.newValue && (state.oldValue?.loading?.length || state.newValue.loading?.length)) {
+    render(state.newValue);
+  }
+});
+
+element("sync-retry").addEventListener("click", () => void send({ type: "get-state" }));
+void send({ type: "local-state" }).then((state) => {
+  if (!state.session) return render(state);
+  render({ ...state, loading: [...SECTIONS] });
+  void send({ type: "get-state" });
+});
