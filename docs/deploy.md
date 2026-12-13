@@ -34,7 +34,7 @@ On a restart systemd sends SIGTERM. The node and the exit then stop taking conne
 
 The listener closes when the drain starts. On a host that is the only node, new tunnels are refused for the whole drain, so the example sets `-drain-timeout 5s`; with two or more nodes, browsers move to another node and the default 30s lets more tunnels finish.
 
-With `-unsent-usage` configured (`/var/lib/guitu/unsent-usage.json` in the example), the node saves unacknowledged reports and retries them after restart with their original batch IDs and dates.
+With `-unsent-usage` configured (`/var/lib/guitu/unsent-usage.json` in the example), an orderly stop saves pending reports if the checkpoint write succeeds. After restart, retries retain the original batch IDs, dates and attempt counts. The default retry budget is 60 attempts per report; a crash can lose usage not yet checkpointed. Future UTC dates are rejected until the API clock catches up.
 
 - If the API already committed a report but the acknowledgement was lost, a retry with the same nonempty batch ID adds no bytes as long as the API database retains that ID. There is no time limit on replay protection.
 - If the API never committed the report, the retry is its first delivery. The API counts the bytes for the reported UTC day, or the day of receipt for an undated report.
