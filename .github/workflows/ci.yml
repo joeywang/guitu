@@ -68,3 +68,20 @@ jobs:
         env:
           SUITE: ${{ matrix.suite }}
         run: mise exec -- bash "scripts/${SUITE}.sh"
+
+  package:
+    needs: [verify, integration]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          version: 2026.10.6
+          cache: false
+          persist_github_token: false
+      - run: mise run setup
+      - name: Test direct and extracted kit launches with simulated SSH
+        run: mise exec -- make package

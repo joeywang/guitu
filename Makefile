@@ -27,6 +27,10 @@ build: $(addprefix $(OUT)/,$(BINARIES))
 $(OUT)/%: FORCE
 	CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) go -C proxy build -trimpath -ldflags "-s -w" -o ../$@ ./cmd/$*
 
+.PHONY: package
+package:
+	bash scripts/package.sh
+
 deploy: build
 	@test -n "$(HOST)" || { echo "HOST is required, as in make deploy HOST=user@host ROLE=node"; exit 2; }
 	@test -n "$(ROLE)" || { echo "ROLE is required: api, node or exit"; exit 2; }
