@@ -46,20 +46,24 @@ install -o root -g guitu -m 0640 "$staging/rules.json" /etc/guitu/rules.json
 install -o root -g root -m 0644 "$staging/$unit.service" "/etc/systemd/system/$unit.service"
 rm -rf "$staging"
 
-systemctl daemon-reload
-systemctl enable --quiet "$unit"
-systemctl restart "$unit"
-sleep 5
-# A unit that crashed and was restarted can be active again by now; NRestarts counts those restarts.
-if ! systemctl is-active --quiet "$unit" || [[ "$(systemctl show -p NRestarts --value "$unit")" != 0 ]]; then
-  echo "$unit did not stay up; last log lines:" >&2
-  journalctl -u "$unit" -n 30 --no-pager >&2
+start_failed() {
+  echo "$unit $1; last log lines:" >&2
+  journalctl -u "$unit" -n 30 --no-pager >&2 || echo "journal unavailable" >&2
   if [[ -f "/opt/guitu/bin/$binary.previous" ]]; then
     echo "roll back with: sudo bash -c 'cp -p /opt/guitu/bin/$binary.previous /opt/guitu/bin/$binary && cp -p /etc/guitu/rules.json.$role.previous /etc/guitu/rules.json && cp -p /etc/systemd/system/$unit.service.previous /etc/systemd/system/$unit.service && systemctl daemon-reload && systemctl restart $unit'" >&2
   else
     echo "no earlier working version on this host; stop it with: sudo systemctl stop $unit" >&2
   fi
-  exit 1
+  exit "$2"
+}
+
+systemctl daemon-reload
+systemctl enable --quiet "$unit"
+systemctl restart "$unit" || start_failed "restart failed" "$?"
+sleep 5
+# A unit that crashed and was restarted can be active again by now; NRestarts counts those restarts.
+if ! systemctl is-active --quiet "$unit" || [[ "$(systemctl show -p NRestarts --value "$unit")" != 0 ]]; then
+  start_failed "did not stay up" 1
 fi
 echo "$unit is running $(sha256sum "/opt/guitu/bin/$binary" | cut -c1-12)"
 REMOTE

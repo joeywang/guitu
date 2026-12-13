@@ -31,6 +31,8 @@ jobs:
         run: |
           mise exec actionlint@1.7.12 -- actionlint
           for script in scripts/*.sh; do bash -n "$script"; done
+      - name: Test deployment recovery with mocks
+        run: bash scripts/test-deploy.sh
       - name: Go vet and race tests
         run: mise exec -- make test-go
       - name: Extension unit tests and typecheck
