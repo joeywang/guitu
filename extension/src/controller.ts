@@ -1,5 +1,5 @@
 import { buildPac } from "./pac";
-import { runSelfTest } from "./selftest";
+import { isFresh, runSelfTest } from "./selftest";
 import { orderNodes } from "./nodes";
 import { PROXY_TAKEN } from "./proxysetting";
 import {
@@ -46,7 +46,7 @@ export interface State {
   /** The line went off through a failure that may pass, and is switched back on at the next check. */
   wanted?: boolean;
   /** The last self test. `viaNode` says whether it ran through the node or on the direct connection. */
-  test?: { at: number; viaNode: boolean; results: TestResult[] };
+  test?: { retry?: "pending" | "failed"; at: number; viaNode: boolean; results: TestResult[] };
   /** An API error code such as `daily_cap_reached`, or a plain failure message. */
   error?: string;
 }
@@ -285,7 +285,7 @@ export function createController(deps: ControllerDeps) {
   async function contributeResult(): Promise<State> {
     const state = await current();
     if (!state.session) return askToSignIn(state);
-    if (!state.test) return state;
+    if (!state.test || !isFresh(state.test, deps.now())) return state;
     const results = state.test.results
       .filter((result) => result.status !== "untested")
       .map(({ id, status, millis }) => ({ id, status, millis }));
@@ -339,7 +339,11 @@ export function createController(deps: ControllerDeps) {
 
   /** The probes take seconds, so only writing the result waits its turn; the line can be switched meanwhile. */
   async function selfTest(): Promise<State> {
-    const revision = await oneAtATime(async () => routeRevision);
+    const revision = await oneAtATime(async () => {
+      const state = await current();
+      if (state.test) await save({ ...state, test: { ...state.test, retry: "pending" } });
+      return ++routeRevision;
+    });
     try {
       const rules = await deps.api.fetchRules();
       const results = await runSelfTest(rules.services, deps.fetchText, deps.nowMillis);
@@ -351,7 +355,9 @@ export function createController(deps: ControllerDeps) {
     } catch (error) {
       return oneAtATime(async () => {
         const latest = await current();
-        return revision === routeRevision ? save({ ...latest, error: errorCode(error) }) : latest;
+        if (revision !== routeRevision) return latest;
+        const test = latest.test && { ...latest.test, retry: "failed" as const };
+        return save({ ...latest, test, error: errorCode(error) });
       });
     }
   }

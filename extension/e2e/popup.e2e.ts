@@ -61,6 +61,42 @@ const test = base.extend<{ popup: Popup }>({
   },
 });
 
+for (const age of [60, 8 * 86400, undefined]) {
+  test(`measurement history and manual recovery: ${age}`, async ({ popup }) => {
+    const { page, api } = popup;
+    let posts = 0;
+    api["/reports"] = (r) => {
+      if (r.request().method() === "POST") posts++;
+      return r.fulfill({ json: { available: true, reward_minutes: 10 } });
+    };
+    api["/rules"] = (r) => r.fulfill({ status: 503, json: { error: "offline" } });
+    const at = age && Math.floor(Date.now() / 1000) - age;
+    await popup.open({ ...signedIn, test: { at: at!, viaNode: false, results: [
+      { id: "old", name: "旧", status: "blocked", millis: 2 },
+      { id: "none", name: "未知", status: "untested" },
+    ] } });
+    await page.click("#earn > summary");
+    const summary = page.locator("#test-summary");
+    await expect(summary).toContainText(/上次检测.*直连/);
+    if (!age) await expect(summary).toContainText("时间未知");
+    await expect(page.locator("#test-results")).toContainText("暂无检测方法");
+    await expect(page.locator("#contribute")).toBeVisible({ visible: age === 60 });
+    await page.click("#self-test");
+    await expect(summary).toContainText("本次检测失败，以下是上次结果");
+    await expect(page.locator("#share")).toBeHidden();
+    await page.evaluate(() => chrome.runtime.sendMessage({ type: "contribute-result" }));
+    api["/rules"] = (r) => r.fulfill({ json: { services: [
+      { id: "new", name: "新", probe: { url: "https://example.com/check", unlocked: "ok", blocked: "no" } },
+    ] } });
+    api["/check"] = (r) => r.fulfill({ body: "ok" });
+    await page.click("#self-test");
+    await expect(page.locator("#test-results")).toContainText("不用我们也能用");
+    await expect(summary).not.toContainText("失败");
+    await expect(page.locator("#contribute")).toBeVisible();
+    expect(posts).toBe(0);
+  });
+}
+
 test("correct address after reopening a rejected code, preserving the invitation", async ({ popup }) => {
   const { page, open, api, calls } = popup;
   await open();

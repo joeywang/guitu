@@ -6,6 +6,7 @@ import { routeLabel } from "./nodes";
 import { earnSummary, membershipEndsSoon, planLabel } from "./plan";
 import { drawShareCard } from "./drawsharecard";
 import { receiptLabel, receiptStatusLabel } from "./receipts";
+import { isFresh, TEST_WINDOW } from "./selftest";
 import { shareCard } from "./sharecard";
 
 const ERROR_TEXT: Record<string, string> = {
@@ -63,6 +64,7 @@ function megabytes(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(0)} MB`;
 }
 
+let testExpiry: number | undefined;
 let shownTest: State["test"];
 let shownReferral: State["referral"];
 let shownReceiptRef: string | undefined;
@@ -71,20 +73,28 @@ const refundReview = element("refund-review");
 function hideShareCard(): void {
   element("share-card").hidden = true;
   element("share-download").hidden = true;
+  element("share-download").removeAttribute("href");
 }
 
 function renderTest(state: State): void {
   const summary = element("test-summary");
   const list = element("test-results");
   const test = state.test;
-  shownTest = test;
+  window.clearTimeout(testExpiry);
+  shownTest = test && isFresh(test, Date.now() / 1000) ? test : undefined;
+  if (shownTest) {
+    testExpiry = window.setTimeout(() => {
+      renderTest(state);
+      if (state.session) renderWaysToEarn();
+    }, (shownTest.at + TEST_WINDOW) * 1000 - Date.now() + 1);
+  }
   shownReferral = state.referral;
   summary.hidden = !test;
   element("self-test").textContent = selfTestButtonLabel(Boolean(test));
-  element("share").hidden = !test;
+  element("share").hidden = !shownTest;
   hideShareCard();
   const reports = state.reports;
-  element("report-row").hidden = !test || !state.session || !reports?.available;
+  element("report-row").hidden = !shownTest || !state.session || !reports?.available;
   if (reports) {
     element("report-offer").textContent =
       `愿意的话，把这次结果计入公开状态页的汇总（只公开总数，不公开是谁），得 ${reports.reward_minutes} 分钟会员，每天一次。`;
@@ -93,15 +103,12 @@ function renderTest(state: State): void {
     list.replaceChildren();
     return;
   }
-  const blocked = test.results.filter((result) => result.status === "blocked").map((result) => result.name);
-  if (test.viaNode) {
-    summary.textContent =
-      blocked.length > 0
-        ? `线路已开启，但 ${blocked.join("、")} 仍被识别为海外。我们不会假装它能用。`
-        : "以下是通过我们线路的实测结果。";
-  } else {
-    summary.textContent = "以下是你当前网络的直连结果（未经过我们的线路）。";
-  }
+  const measured = new Date(test.at * 1000);
+  const when = Number.isSafeInteger(test.at) && test.at > 0 && Number.isFinite(measured.getTime())
+    ? measured.toLocaleString("zh-CN") : "时间未知";
+  const note = test.retry === "failed" ? "本次检测失败，以下是上次结果。"
+    : shownTest ? "" : "仅供参考，请重新检测。";
+  summary.textContent = `${note}上次检测：${when} · ${test.viaNode ? "归途线路" : "直连"}`;
   list.replaceChildren(
     ...test.results.map((result) => {
       const item = document.createElement("li");
@@ -333,7 +340,7 @@ element<HTMLButtonElement>("copy-invite").addEventListener("click", async (event
 });
 
 element<HTMLButtonElement>("share").addEventListener("click", () => {
-  if (!shownTest) return;
+  if (!shownTest || !isFresh(shownTest, Date.now() / 1000)) return;
   const canvas = element<HTMLCanvasElement>("share-card");
   drawShareCard(canvas, shareCard(shownTest, shownReferral));
   canvas.hidden = false;
@@ -360,6 +367,11 @@ element<HTMLButtonElement>("toggle").addEventListener("click", (event) => {
 
 element<HTMLButtonElement>("self-test").addEventListener("click", (event) => {
   const button = event.currentTarget as HTMLButtonElement;
+  window.clearTimeout(testExpiry);
+  shownTest = undefined;
+  element("share").hidden = true;
+  element("report-row").hidden = true;
+  hideShareCard();
   button.textContent = "正在检测…";
   void run(button, { type: "self-test" });
 });

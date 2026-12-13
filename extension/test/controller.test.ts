@@ -980,6 +980,26 @@ describe("controller", () => {
       ],
     };
 
+    it.each([undefined, 0, 1001, 100])("rejects missing, future or expired measurements (%s)", async (at) => {
+      const controller = await signedIn(f);
+      f.state = { ...f.state!, test: { ...test, at: at! } };
+      await controller.contributeResult();
+      expect(f.reportsSent).toEqual([]);
+    });
+
+    it("blocks the previous result throughout a pending and failed retry", async () => {
+      const controller = await signedIn(f);
+      f.state = { ...f.state!, test };
+      let fail!: (error: Error) => void;
+      f.api.fetchRules = () => new Promise((_, reject) => { fail = reject; });
+      const retry = controller.selfTest();
+      await controller.contributeResult();
+      fail(new Error("offline"));
+      await retry;
+      await controller.contributeResult();
+      expect(f.reportsSent).toEqual([]);
+    });
+
     it("knows after sign in whether a report is on offer", async () => {
       const state = await (await signedIn(f)).current();
 
