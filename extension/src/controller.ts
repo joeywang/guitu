@@ -172,9 +172,9 @@ export function createController(deps: ControllerDeps) {
     return { ...credential, nodes: await orderNodes(credential.nodes, deps.pingNode) };
   }
 
-  async function switchOff(error?: unknown, wanted = false): Promise<State> {
+  async function switchOff(error?: unknown, wanted = false, refreshed?: State): Promise<State> {
     await deps.proxy.clear();
-    const previous = await current();
+    const previous = refreshed ?? await current();
     const state: State = { ...previous, enabled: false, wanted, domains: [], credential: undefined, test: undefined };
     state.error = error === undefined ? undefined : errorCode(error);
     if (sessionRejected(error)) Object.assign(state, { session: undefined, account: undefined, ...nothingToEarn() });
@@ -242,10 +242,11 @@ export function createController(deps: ControllerDeps) {
   async function refreshAccount(): Promise<State> {
     const state = await current();
     if (!state.session) return state;
+    let refreshed: State | undefined;
     try {
       const account = await deps.api.fetchAccount(state.session);
       const earn = stillKnown(await fetchWaysToEarn(state.session), state);
-      const refreshed = { ...state, account, ...earn };
+      refreshed = { ...state, account, ...earn };
       const hasAllowance = account.daily_cap_bytes === null || account.used_today_bytes < account.daily_cap_bytes;
       if (hasAllowance && refreshed.error === "daily_cap_reached") refreshed.error = undefined;
       const planChanged = state.account !== undefined && state.account.plan !== account.plan;
@@ -254,6 +255,7 @@ export function createController(deps: ControllerDeps) {
       const credential = await fetchCredential(state.session);
       return await renewRoute(refreshed, credential);
     } catch (error) {
+      if (refreshed && allowanceUsedUp(error)) return switchOff(error, false, refreshed);
       return sessionRejected(error) ? switchOff(error) : state;
     }
   }
