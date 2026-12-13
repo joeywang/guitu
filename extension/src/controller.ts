@@ -174,9 +174,9 @@ export function createController(deps: ControllerDeps) {
     return { ...credential, nodes: await orderNodes(credential.nodes, deps.pingNode) };
   }
 
-  async function switchOff(error?: unknown, wanted = false): Promise<State> {
+  async function switchOff(error?: unknown, wanted = false, refreshed?: State): Promise<State> {
     await deps.proxy.clear();
-    const previous = await current();
+    const previous = refreshed ?? await current();
     const state: State = { ...previous, enabled: false, wanted, domains: [], credential: undefined, test: undefined };
     state.error = error === undefined ? undefined : errorCode(error);
     if (sessionRejected(error)) Object.assign(state, { session: undefined, account: undefined, loading: undefined, unavailable: undefined, ...nothingToEarn() });
@@ -288,6 +288,7 @@ export function createController(deps: ControllerDeps) {
             return showFailure({ ...next, unavailable: { ...next.unavailable, account: true } }, error);
           }
         }
+        if (allowanceUsedUp(renewal.error)) return switchOff(renewal.error, false, refreshed);
         if (sessionRejected(renewal.error)) return switchOff(renewal.error);
         return save({ ...next, unavailable: { ...next.unavailable, account: true } });
       };

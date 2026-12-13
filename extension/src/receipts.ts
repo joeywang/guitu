@@ -17,5 +17,6 @@ export function receiptStatusLabel(receipt: Receipt, refundDays: number): string
 export function refundableRef(data: Receipts | undefined, now: number): string | undefined {
   const receipt = data?.payments[0];
   if (!data || !receipt?.refundable || receipt.status !== "paid") return;
-  if (receipt.paid_at <= now && now < receipt.paid_at + data.refund_days * 86400) return receipt.ref;
+  // A freshly paid order can be ahead of the device clock. Trust the server for eligibility.
+  if (receipt.paid_at > 0 && now < receipt.paid_at + data.refund_days * 86400) return receipt.ref;
 }

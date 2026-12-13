@@ -1255,6 +1255,13 @@ describe("controller", () => {
     const member: Account = { ...account, plan: "member", daily_cap_bytes: null, member_until: 5000 };
     const refunded: Receipts = { ...receipts, payments: [{ ...receipts.payments[0], status: "refunded", refundable: false }] };
 
+    it("accepts a server-approved receipt with a clock five seconds behind", async () => {
+      f.nextPayments = { ...receipts, payments: [{ ...receipts.payments[0], paid_at: f.clock + 5 }] };
+      const controller = await signedIn(f);
+      await controller.refund("pay-1");
+      expect(f.refunds).toEqual([{ session: "session-1", ref: "pay-1" }]);
+    });
+
     it("does not submit a cached refund after a payment lookup failure or window expiry", async () => {
       const controller = await signedIn(f);
       f.nextPayments = new Error("offline");
@@ -1301,11 +1308,42 @@ describe("controller", () => {
       const controller = await signedIn(f);
       await controller.enable();
       f.nextAccount = account;
+      f.nextPayments = refunded;
       f.nextCredential = credential(2900, "free-again");
 
       const state = await controller.refund("pay-1");
 
+      expect(state.account).toEqual(account);
+      expect(state.payments).toEqual(refunded);
+      expect(state.enabled).toBe(true);
+      expect(state.error).toBeUndefined();
       expect(state.credential?.password).toBe("free-again");
+      expect(f.pac).not.toBeNull();
+      expect(f.refunds).toHaveLength(1);
+    });
+
+    it("keeps the refund and switches off when the free plan is already at its cap", async () => {
+      f.nextAccount = member;
+      const controller = await signedIn(f);
+      await controller.enable();
+      const capped = { ...account, used_today_bytes: 1000 };
+      f.nextAccount = capped;
+      f.nextPayments = refunded;
+      f.nextCredential = new ApiError(429, "daily_cap_reached");
+
+      const state = await controller.refund("pay-1");
+
+      expect(state.account).toEqual(capped);
+      expect(state.payments).toEqual(refunded);
+      expect(state.session).toBe("session-1");
+      expect(state.enabled).toBe(false);
+      expect(state.wanted).toBe(false);
+      expect(state.credential).toBeUndefined();
+      expect(state.error).toBe("daily_cap_reached");
+      expect(f.pac).toBeNull();
+      await controller.tick();
+      expect(await controller.current()).toEqual(state);
+      expect(f.refunds).toEqual([{ session: "session-1", ref: "pay-1" }]);
     });
 
     it("says why when the refund is refused, and changes nothing", async () => {
