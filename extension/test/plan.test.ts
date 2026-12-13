@@ -26,6 +26,10 @@ describe("planLabel", () => {
     expect(planLabel(memberFor(3 * 3600 + 5 * 60), now)).toBe("会员 · 还剩 3 小时 5 分钟");
   });
 
+  it.each([0, -3600])("does not claim paid time at or after expiry (%s)", (seconds) => {
+    expect(planLabel(memberFor(seconds), now)).toBe("暂时无法确认会员状态");
+  });
+
   it("says under a minute instead of zero minutes", () => {
     expect(planLabel(memberFor(40), now)).toBe("会员 · 还剩不到 1 分钟");
   });

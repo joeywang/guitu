@@ -94,6 +94,7 @@ chrome.webRequest.onErrorOccurred.addListener(
 );
 
 export type PopupMessage =
+  | { type: "local-state" }
   | { type: "get-state" }
   | { type: "set-enabled"; enabled: boolean }
   | { type: "request-code"; email: string; invite: string }
@@ -108,6 +109,8 @@ export type PopupMessage =
 
 function handle(message: PopupMessage): Promise<State> {
   switch (message.type) {
+    case "local-state":
+      return controller.current();
     case "get-state":
       return controller.refreshAccount();
     case "set-enabled":

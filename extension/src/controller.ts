@@ -1,5 +1,6 @@
+import { refundableRef } from "./receipts";
 import { buildPac } from "./pac";
-import { runSelfTest } from "./selftest";
+import { isFresh, runSelfTest } from "./selftest";
 import { orderNodes } from "./nodes";
 import { PROXY_TAKEN } from "./proxysetting";
 import {
@@ -35,6 +36,8 @@ export interface State {
   credential?: Credential;
   session?: string;
   account?: Account;
+  loading?: Section[];
+  unavailable?: Partial<Record<Section, boolean>>;
   pendingEmail?: string;
   /** A friend's invite code typed at sign in; the server uses it only when the account is new. */
   pendingInvite?: string;
@@ -46,7 +49,7 @@ export interface State {
   /** The line went off through a failure that may pass, and is switched back on at the next check. */
   wanted?: boolean;
   /** The last self test. `viaNode` says whether it ran through the node or on the direct connection. */
-  test?: { at: number; viaNode: boolean; results: TestResult[] };
+  test?: { retry?: "pending" | "failed"; at: number; viaNode: boolean; results: TestResult[] };
   /** An API error code such as `daily_cap_reached`, or a plain failure message. */
   error?: string;
 }
@@ -92,15 +95,12 @@ export interface ControllerDeps {
 const OFF: State = { enabled: false, domains: [], services: [] };
 
 const WAYS_TO_EARN = ["referral", "ads", "reports", "earned", "payments"] as const;
+export const SECTIONS = ["account", ...WAYS_TO_EARN] as const;
+export type Section = (typeof SECTIONS)[number];
 type WaysToEarn = Pick<State, (typeof WAYS_TO_EARN)[number]>;
 
 function nothingToEarn(): WaysToEarn {
   return Object.fromEntries(WAYS_TO_EARN.map((key) => [key, undefined])) as WaysToEarn;
-}
-
-/** Keeps the earlier value of each way to earn that could not be read again. */
-function stillKnown(latest: WaysToEarn, earlier: WaysToEarn): WaysToEarn {
-  return Object.fromEntries(WAYS_TO_EARN.map((key) => [key, latest[key] ?? earlier[key]])) as WaysToEarn;
 }
 
 function errorCode(error: unknown): string {
@@ -149,6 +149,7 @@ export function createController(deps: ControllerDeps) {
 
   // Serialize revision changes with state writes, but never hold the queue during a probe.
   let routeRevision = 0;
+  let credentialRevision = 0;
   async function saveRoute(state: State): Promise<State> {
     routeRevision++;
     return save({ ...state, test: undefined });
@@ -163,6 +164,7 @@ export function createController(deps: ControllerDeps) {
     const pac = buildPac(state.domains, credential.nodes);
     const unchanged = state.credential && pac === buildPac(state.domains, state.credential.nodes);
     await deps.proxy.set(pac);
+    credentialRevision++;
     const next = { ...state, credential };
     return unchanged ? save(next) : saveRoute(next);
   }
@@ -177,7 +179,7 @@ export function createController(deps: ControllerDeps) {
     const previous = refreshed ?? await current();
     const state: State = { ...previous, enabled: false, wanted, domains: [], credential: undefined, test: undefined };
     state.error = error === undefined ? undefined : errorCode(error);
-    if (sessionRejected(error)) Object.assign(state, { session: undefined, account: undefined, ...nothingToEarn() });
+    if (sessionRejected(error)) Object.assign(state, { session: undefined, account: undefined, loading: undefined, unavailable: undefined, ...nothingToEarn() });
     return saveRoute(state);
   }
 
@@ -202,6 +204,8 @@ export function createController(deps: ControllerDeps) {
   }
 
   /** The ways to earn time are a side panel; failing to load them must not fail what the user asked for. */
+  let generation = 0;
+
   async function fetchWaysToEarn(session: string): Promise<WaysToEarn> {
     const [referral, ads, reports, earned, payments] = await Promise.all([
       deps.api.fetchReferral(session).catch(() => undefined),
@@ -225,8 +229,10 @@ export function createController(deps: ControllerDeps) {
     try {
       const session = await deps.api.verifyCode(state.pendingEmail, code.trim(), state.pendingInvite ?? "");
       const account = await deps.api.fetchAccount(session);
+      generation++;
       const earn = await fetchWaysToEarn(session);
-      return saveRoute({ ...state, session, account, ...earn, pendingEmail: undefined, pendingInvite: undefined, error: undefined });
+      const unavailable = { account: false, ...Object.fromEntries(WAYS_TO_EARN.map((key) => [key, !earn[key]])) };
+      return saveRoute({ ...state, session, account, ...earn, unavailable, loading: [], pendingEmail: undefined, pendingInvite: undefined, error: undefined });
     } catch (error) {
       return save({ ...state, error: errorCode(error) });
     }
@@ -234,30 +240,70 @@ export function createController(deps: ControllerDeps) {
 
   async function signOut(): Promise<State> {
     const { session } = await current();
+    generation++;
     await deps.proxy.clear();
     if (session) await deps.api.signOut(session).catch(() => undefined);
     return saveRoute({ ...OFF });
   }
 
+  // Only snapshots and commits hold the queue. Never write back a pre-request route or session.
   async function refreshAccount(): Promise<State> {
-    const state = await current();
-    if (!state.session) return state;
-    let refreshed: State | undefined;
-    try {
-      const account = await deps.api.fetchAccount(state.session);
-      const earn = stillKnown(await fetchWaysToEarn(state.session), state);
-      refreshed = { ...state, account, ...earn };
-      const hasAllowance = account.daily_cap_bytes === null || account.used_today_bytes < account.daily_cap_bytes;
-      if (hasAllowance && refreshed.error === "daily_cap_reached") refreshed.error = undefined;
-      const planChanged = state.account !== undefined && state.account.plan !== account.plan;
-      if (!state.enabled || !planChanged) return save(refreshed);
-      // A credential carries the plan it was issued for, so a new plan needs a new one to take effect now.
-      const credential = await fetchCredential(state.session);
-      return await renewRoute(refreshed, credential);
-    } catch (error) {
-      if (refreshed && allowanceUsedUp(error)) return switchOff(error, false, refreshed);
-      return sessionRejected(error) ? switchOff(error) : state;
-    }
+    const { session, revision } = await oneAtATime(async () => {
+      const state = await current();
+      if (state.session) await save({ ...state, loading: [...SECTIONS] });
+      return { session: state.session, revision: ++generation };
+    });
+    if (!session) return current();
+    const reads = {
+      account: deps.api.fetchAccount, referral: deps.api.fetchReferral, ads: deps.api.fetchAds,
+      reports: deps.api.fetchReportOffer, earned: deps.api.fetchEarned, payments: deps.api.fetchPayments,
+    };
+    await Promise.all(SECTIONS.map(async (key) => {
+      let failure: unknown;
+      const value = await reads[key](session).catch((error) => { failure = error; return undefined; });
+      // A plan transition may require a new credential. Re-read the route after that request,
+      // so switching off during the request cannot reinstall the proxy.
+      const commit = async (renewal?: { startedAt: number; credential?: Credential; error?: unknown }) => {
+        const state = await current();
+        if (revision !== generation || state.session !== session) return;
+        if (sessionRejected(failure)) return switchOff(failure);
+        const next = {
+          ...state,
+          loading: state.loading?.filter((section) => section !== key),
+          unavailable: { ...state.unavailable, [key]: !value },
+        };
+        if (!value) return save(next);
+        if (key !== "account") return save({ ...next, [key]: value });
+        const account = value as Account;
+        const refreshed = { ...next, account };
+        const hasAllowance = account.daily_cap_bytes === null || account.used_today_bytes < account.daily_cap_bytes;
+        if (hasAllowance && refreshed.error === "daily_cap_reached") refreshed.error = undefined;
+        if (!state.enabled || !state.account || state.account.plan === account.plan) return save(refreshed);
+        if (!renewal) return credentialRevision;
+        if (renewal.startedAt !== credentialRevision) return save(refreshed);
+        if (renewal.credential) {
+          try {
+            return await renewRoute(refreshed, renewal.credential);
+          } catch (error) {
+            return showFailure({ ...next, unavailable: { ...next.unavailable, account: true } }, error);
+          }
+        }
+        if (allowanceUsedUp(renewal.error)) return switchOff(renewal.error, false, refreshed);
+        if (sessionRejected(renewal.error)) return switchOff(renewal.error);
+        return save({ ...next, unavailable: { ...next.unavailable, account: true } });
+      };
+      const startedAt = await oneAtATime(() => commit());
+      if (typeof startedAt === "number") {
+        const renewal = await fetchCredential(session).then((credential) => ({ credential }), (error) => ({ error }));
+        await oneAtATime(() => commit({ ...renewal, startedAt }));
+      }
+    }));
+    return current();
+  }
+
+  // Release the mutation queue before reading the updated account and optional panels.
+  function withRefresh<Args extends unknown[]>(operation: (...args: Args) => Promise<State | undefined>) {
+    return async (...args: Args) => (await oneAtATime(() => operation(...args))) ?? refreshAccount();
   }
 
   async function upgrade(plan: string): Promise<State> {
@@ -271,30 +317,36 @@ export function createController(deps: ControllerDeps) {
     }
   }
 
-  async function refund(ref: string): Promise<State> {
+  async function refund(ref: string): Promise<State | undefined> {
     const state = await current();
     if (!state.session) return askToSignIn(state);
+    if (state.loading?.includes("payments") || state.unavailable?.payments !== false) {
+      return save({ ...state, error: "payments_unavailable" });
+    }
+    if (refundableRef(state.payments, deps.now()) !== ref) return save({ ...state, error: "not_refundable" });
     try {
       await deps.api.refundPayment(state.session, ref);
-      await save({ ...state, error: undefined });
-      return refreshAccount();
+      await save({ ...state, error: undefined, unavailable: { ...state.unavailable, payments: true } });
+      generation++;
+      return undefined;
     } catch (error) {
       return showFailure(state, error);
     }
   }
 
   /** Adds the last self test to the public totals. Only called when the user asks; nothing is sent otherwise. */
-  async function contributeResult(): Promise<State> {
+  async function contributeResult(): Promise<State | undefined> {
     const state = await current();
     if (!state.session) return askToSignIn(state);
-    if (!state.test) return state;
+    if (!state.test || !isFresh(state.test, deps.now())) return save({ ...state, error: "test_expired" });
     const results = state.test.results
       .filter((result) => result.status !== "untested")
       .map(({ id, status, millis }) => ({ id, status, millis }));
     try {
       await deps.api.sendReport(state.session, state.test.viaNode, results);
       await save({ ...state, error: undefined });
-      return refreshAccount();
+      generation++;
+      return undefined;
     } catch (error) {
       return showFailure(state, error);
     }
@@ -324,6 +376,7 @@ export function createController(deps: ControllerDeps) {
       const [rules, credential] = await Promise.all([deps.api.fetchRules(), fetchCredential(session)]);
       const domains = routedDomains(rules);
       await deps.proxy.set(buildPac(domains, credential.nodes));
+      credentialRevision++;
       return saveRoute({
         ...(await current()),
         enabled: true,
@@ -341,7 +394,11 @@ export function createController(deps: ControllerDeps) {
 
   /** The probes take seconds, so only writing the result waits its turn; the line can be switched meanwhile. */
   async function selfTest(): Promise<State> {
-    const revision = await oneAtATime(async () => routeRevision);
+    const revision = await oneAtATime(async () => {
+      const state = await current();
+      if (state.test) await save({ ...state, test: { ...state.test, retry: "pending" } });
+      return ++routeRevision;
+    });
     try {
       const rules = await deps.api.fetchRules();
       const results = await runSelfTest(rules.services, deps.fetchText, deps.nowMillis);
@@ -353,7 +410,9 @@ export function createController(deps: ControllerDeps) {
     } catch (error) {
       return oneAtATime(async () => {
         const latest = await current();
-        return revision === routeRevision ? save({ ...latest, error: errorCode(error) }) : latest;
+        if (revision !== routeRevision) return latest;
+        const test = latest.test && { ...latest.test, retry: "failed" as const };
+        return save({ ...latest, test, error: errorCode(error) });
       });
     }
   }
@@ -440,12 +499,12 @@ export function createController(deps: ControllerDeps) {
     changeEmail: inTurn(changeEmail),
     verifyCode: inTurn(verifyCode),
     signOut: inTurn(signOut),
-    refreshAccount: inTurn(refreshAccount),
+    refreshAccount,
     routeFailed: inTurn(routeFailed),
     upgrade: inTurn(upgrade),
-    refund: inTurn(refund),
+    refund: withRefresh(refund),
     watchAd: inTurn(watchAd),
     rememberInvite: inTurn(rememberInvite),
-    contributeResult: inTurn(contributeResult),
+    contributeResult: withRefresh(contributeResult),
   };
 }

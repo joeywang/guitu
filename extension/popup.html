@@ -60,7 +60,7 @@
 <body>
   <header>
     <div class="logo">归途 <span>Guitu</span></div>
-    <button id="toggle" type="button" aria-pressed="false" disabled>开启</button>
+    <button id="toggle" type="button" disabled>正在读取线路状态…</button>
   </header>
   <div id="error" role="alert" hidden></div>
 
@@ -81,7 +81,7 @@
     <p id="code-hint" role="status"></p>
     <form id="form-code">
       <label for="code">6 位验证码</label>
-      <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required>
+      <input id="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required>
       <button id="verify" type="submit">登录</button>
     </form>
     <div class="actions">
@@ -99,6 +99,7 @@
       <div><span id="account-email"></span><button id="sign-out" type="button" class="quiet">退出</button></div>
       <div id="account-plan"></div>
       <div id="account-usage"></div>
+      <p id="payment-sync" role="status" hidden></p>
       <div id="receipt-row" hidden><span id="receipt"></span><button id="refund" type="button" class="quiet">申请退款</button></div>
       <section id="refund-review" hidden>
         <p id="refund-terms"></p>
@@ -108,10 +109,14 @@
         </div>
       </section>
     </div>
+    <p id="reward-sync" role="status" hidden></p>
+    <button id="sync-retry" class="quiet" type="button" hidden>重新同步</button>
     <details id="earn" class="earn">
       <summary></summary>
       <div id="referral" class="way" hidden>
         <div><span>邀请朋友 · 邀请码 <strong id="referral-code"></strong></span><button id="copy-invite" type="button" class="quiet">复制链接</button></div>
+        <p id="copy-status" role="status"></p>
+        <input id="manual-invite" aria-label="手动复制" readonly hidden>
         <p id="referral-offer"></p>
         <p id="referral-counts"></p>
       </div>
