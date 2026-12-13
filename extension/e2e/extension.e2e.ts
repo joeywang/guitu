@@ -265,9 +265,10 @@ test("sign in, switch on, browse a listed site through the node, switch off", as
   await test.step("the payment can be refunded from the popup, which takes the paid days back and keeps the earned ones", async () => {
     await expect(popup.locator("#receipt")).toHaveText("月度会员 $3.99 · 付款后 7 天内可退款");
     await popup.click("#refund");
-    await expect(popup.locator("#refund")).toHaveText("确认退款");
+    await expect(popup.locator("#confirm-refund")).toHaveText("确认退款");
+    await expect(popup.locator("#refund-terms")).toContainText("30 天");
     await expect(popup.locator("#account-plan")).toHaveText("会员");
-    await popup.click("#refund");
+    await popup.click("#confirm-refund");
     await expect(popup.locator("#account-plan")).toHaveText(/^会员 · 还剩 \d+ 分钟$/);
     await expect(popup.locator("#receipt")).toHaveText("月度会员 $3.99 · 已退款");
     await expect(popup.locator("#refund")).toBeHidden();
