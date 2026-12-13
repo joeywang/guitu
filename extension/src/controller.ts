@@ -172,9 +172,9 @@ export function createController(deps: ControllerDeps) {
     return { ...credential, nodes: await orderNodes(credential.nodes, deps.pingNode) };
   }
 
-  async function switchOff(error?: unknown, wanted = false): Promise<State> {
+  async function switchOff(error?: unknown, wanted = false, refreshed?: State): Promise<State> {
     await deps.proxy.clear();
-    const previous = await current();
+    const previous = refreshed ?? await current();
     const state: State = { ...previous, enabled: false, wanted, domains: [], credential: undefined, test: undefined };
     state.error = error === undefined ? undefined : errorCode(error);
     if (sessionRejected(error)) Object.assign(state, { session: undefined, account: undefined, ...nothingToEarn() });
@@ -236,15 +236,18 @@ export function createController(deps: ControllerDeps) {
   async function refreshAccount(): Promise<State> {
     const state = await current();
     if (!state.session) return state;
+    let refreshed: State | undefined;
     try {
       const account = await deps.api.fetchAccount(state.session);
       const earn = stillKnown(await fetchWaysToEarn(state.session), state);
+      refreshed = { ...state, account, ...earn };
       const planChanged = state.account !== undefined && state.account.plan !== account.plan;
-      if (!state.enabled || !planChanged) return save({ ...state, account, ...earn });
+      if (!state.enabled || !planChanged) return save(refreshed);
       // A credential carries the plan it was issued for, so a new plan needs a new one to take effect now.
       const credential = await fetchCredential(state.session);
-      return await renewRoute({ ...state, account, ...earn }, credential);
+      return await renewRoute(refreshed, credential);
     } catch (error) {
+      if (refreshed && allowanceUsedUp(error)) return switchOff(error, false, refreshed);
       return sessionRejected(error) ? switchOff(error) : state;
     }
   }
