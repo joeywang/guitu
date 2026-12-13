@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -611,5 +612,57 @@ func TestLapsedMembershipFallsBackToFree(t *testing.T) {
 
 	if body["plan"] != "free" {
 		t.Fatalf("plan %v", body["plan"])
+	}
+}
+
+// Lose the first acknowledgement after the real store commits, then replay
+// both the recovery copy and a stale checkpoint against the same database.
+func TestUsageRecoveryAfterLostAcknowledgement(t *testing.T) {
+	w := newWorld(t)
+	w.signIn()
+	path := filepath.Join(t.TempDir(), "pending")
+	data := []byte(`[{"day":"2027-01-09","batch":"A","usage":{"u1":17}},{"day":"2027-01-09","batch":"B","usage":{"u1":5}}]`)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(os.WriteFile(path, data, 0600))
+	lost := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, req *http.Request) {
+		rec := httptest.NewRecorder()
+		w.server.ServeHTTP(rec, req)
+		if rec.Code != 204 {
+			t.Errorf("commit failed: %d", rec.Code)
+		}
+		out.WriteHeader(504)
+	}))
+	r := &proxy.Reporter{Usage: proxy.NewUsage(), Token: testNodeToken, URL: lost.URL + "/v1/nodes/usage", MaxAttempts: 1}
+	must(r.Restore(path))
+	err := r.Flush(t.Context())
+	lost.Close()
+	if err == nil {
+		t.Fatal("missing lost ack error")
+	}
+	w.restart()
+	up := httptest.NewServer(w.server)
+	defer up.Close()
+	r.URL = up.URL + "/v1/nodes/usage"
+	must(r.Flush(t.Context()))
+	files, err := filepath.Glob(path + ".rejected-*")
+	must(err)
+	if len(files) != 1 {
+		t.Fatal(files)
+	}
+	must(os.WriteFile(path, data, 0600))
+	for _, source := range []string{files[0], path} {
+		next := &proxy.Reporter{Usage: proxy.NewUsage(), Token: testNodeToken, URL: r.URL}
+		must(next.Restore(source))
+		must(next.Flush(t.Context()))
+		n, err := w.server.Store.UsageOn(1, "2027-01-09")
+		must(err)
+		if n != 22 {
+			t.Fatalf("after replay: %d, want 22", n)
+		}
 	}
 }

@@ -1,5 +1,11 @@
 import type { Probe, Service, TestResult, TestStatus } from "./types";
 
+export const TEST_WINDOW = 15 * 60;
+
+export function isFresh(test: { at: number; retry?: string }, now: number): boolean {
+  return !test.retry && Number.isSafeInteger(test.at) && test.at > 0 && test.at <= now && now - test.at < TEST_WINDOW;
+}
+
 function matches(pattern: string, body: string): boolean {
   try {
     return pattern !== "" && new RegExp(pattern).test(body);

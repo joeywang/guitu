@@ -8,5 +8,5 @@
     "skipLibCheck": true,
     "types": ["chrome"]
   },
-  "include": ["src", "test"]
+  "include": ["src", "test", "e2e/popup.e2e.ts"]
 }

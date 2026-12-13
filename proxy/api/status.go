@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"sync"
 	"time"
 
 	"guitu/proxy"
@@ -43,19 +44,32 @@ type serviceStatus struct {
 	Nodes []nodeStatus `json:"nodes"`
 }
 
+type probePair struct{ service, node string }
+type uptimeSample struct {
+	expires         time.Time
+	unlocked, total int64
+}
+
 // StatusBoard reads and writes probe history in the store.
 type StatusBoard struct {
-	store *Store
+	store       *Store
+	mu          sync.Mutex
+	uptime      map[probePair]uptimeSample
+	countProbes func(string, string, string, time.Time) (int64, int64, error)
 }
 
 func NewStatusBoard(store *Store) *StatusBoard {
-	return &StatusBoard{store: store}
+	return &StatusBoard{store: store, countProbes: store.ProbeCounts, uptime: make(map[probePair]uptimeSample)}
 }
 
 func (b *StatusBoard) record(serviceID, node string, record ProbeRecord) {
 	if err := b.store.RecordProbe(serviceID, node, record); err != nil {
 		log.Printf("probe result for %s through %s not stored: %v", serviceID, node, err)
+		return
 	}
+	b.mu.Lock()
+	delete(b.uptime, probePair{serviceID, node})
+	b.mu.Unlock()
 }
 
 func (b *StatusBoard) prune(now time.Time) {
@@ -76,13 +90,29 @@ func (b *StatusBoard) latest(serviceID, node string, now time.Time) (nodeStatus,
 		return nodeStatus{}, false
 	}
 	status := nodeStatus{Status: record.Status, Millis: record.Millis, CheckedAt: record.CheckedAt.Unix()}
-	unlocked, total, err := b.store.ProbeCounts(serviceID, node, proxy.ProbeUnlocked, now.Add(-UptimeWindow))
+	unlocked, total, err := b.uptimeCounts(probePair{serviceID, node}, now)
 	if err == nil && total > 0 {
 		uptime := float64(unlocked) / float64(total)
 		status.Uptime = &uptime
 		status.Probes = total
 	}
 	return status, true
+}
+
+// Only the rolling aggregate may lag by 30 seconds. Successful board writes
+// invalidate it immediately. Keys come only from configured service/node pairs.
+func (b *StatusBoard) uptimeCounts(key probePair, now time.Time) (int64, int64, error) {
+	// SQLite uses one connection; serialize misses here so waiting readers reuse the result.
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if v, ok := b.uptime[key]; ok && now.Before(v.expires) {
+		return v.unlocked, v.total, nil
+	}
+	unlocked, total, err := b.countProbes(key.service, key.node, proxy.ProbeUnlocked, now.Add(-UptimeWindow))
+	if err == nil {
+		b.uptime[key] = uptimeSample{expires: now.Add(30 * time.Second), unlocked: unlocked, total: total}
+	}
+	return unlocked, total, err
 }
 
 // Prober checks every service that has a probe through every node.

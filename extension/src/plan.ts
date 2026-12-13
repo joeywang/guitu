@@ -10,6 +10,7 @@ function secondsLeft(account: Account, nowSeconds: number): number {
 export function planLabel(account: Account, nowSeconds: number): string {
   if (account.plan !== "member") return "免费版";
   const left = secondsLeft(account, nowSeconds);
+  if (!(left > 0)) return "暂时无法确认会员状态";
   if (left > DAY_SECONDS) return "会员";
   const hours = Math.floor(left / 3600);
   const minutes = Math.floor((left % 3600) / 60);
