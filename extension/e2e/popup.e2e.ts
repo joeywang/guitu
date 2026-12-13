@@ -1,0 +1,269 @@
+/// <reference types="chrome" />
+// The real unpacked extension and worker, with HTTP responses supplied by each test.
+import { chromium, expect, test as base, type Page, type Route } from "@playwright/test";
+import type { State } from "../src/controller";
+
+const dist = decodeURIComponent(new URL("../dist", import.meta.url).pathname);
+const email = "reader@example.com";
+const invite = "1-ABC123";
+const free = { user_id: "demo", email, plan: "free", used_today_bytes: 0, daily_cap_bytes: 104857600 } as const;
+const signedIn = { session: "fixture", account: free };
+
+type Popup = {
+  page: Page;
+  open(state?: Partial<State>): Promise<void>;
+  api: Record<string, (route: Route) => Promise<void>>;
+  calls: string[];
+};
+
+const test = base.extend<{ popup: Popup }>({
+  popup: async ({}, use) => {
+    const context = await chromium.launchPersistentContext("", {
+      channel: "chromium",
+      args: [`--disable-extensions-except=${dist}`, `--load-extension=${dist}`],
+      viewport: { width: 352, height: 600 },
+    });
+    try {
+      const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent("serviceworker"));
+      const page = await context.newPage();
+      const errors: string[] = [];
+      page.on("pageerror", (e) => errors.push(e.message));
+      const calls: string[] = [];
+      const api: Popup["api"] = {
+        "/me": (r) => r.fulfill({ json: free }),
+        "/referral": (r) => r.fulfill({ json: { code: invite, invited: 0, rewarded: 0, reward_days: 7, earned_seconds: 0 } }),
+        "/ads": (r) => r.fulfill({ json: { available: false, left_today: 0, reward_minutes: 30 } }),
+        "/reports": (r) => r.fulfill({ json: { available: false, reward_minutes: 10 } }),
+        "/earned": (r) => r.fulfill({ json: { total_seconds: 0, entries: [] } }),
+        "/payments": (r) => r.fulfill({ json: { payments: [], refund_days: 7 } }),
+        "/auth/code": (r) => r.fulfill({ status: 204 }),
+        "/auth/verify": (r) => r.fulfill({ json: { session: "fixture" } }),
+      };
+      await context.route(/^https?:/, (route) => {
+        const path = new URL(route.request().url()).pathname.replace(/^\/v1/, "");
+        calls.push(path);
+        if (api[path]) return api[path](route);
+        errors.push(`Unexpected request: ${path}`);
+        return route.abort();
+      });
+      async function open(state: Partial<State> = {}) {
+        await worker.evaluate((state) => chrome.storage.local.set({ state }), {
+          enabled: false, domains: [], services: [], ...state,
+        });
+        await page.goto(`chrome-extension://${new URL(worker.url()).host}/popup.html`);
+        await expect(page.locator(state.session ? "#view-main" : state.pendingEmail ? "#view-code" : "#view-email")).toBeVisible();
+      }
+      await use({ page, open, api, calls });
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  },
+});
+
+test("correct address after reopening a rejected code, preserving the invitation", async ({ popup }) => {
+  const { page, open, api, calls } = popup;
+  await open();
+  await page.fill("#email", "typo@example.com");
+  await page.fill("#invite", invite);
+  await page.click("#send-code");
+  api["/auth/verify"] = (r) => r.fulfill({ status: 401, json: { error: "wrong_code" } });
+  await page.fill("#code", "000000");
+  await page.click("#verify");
+  await expect(page.getByRole("alert")).toContainText("验证码不对");
+  await expect(page.locator("#code")).toBeFocused();
+  await page.reload();
+  await expect(page.getByRole("alert")).toContainText("验证码不对");
+  const change = page.getByRole("button", { name: "修改邮箱" });
+  await expect(change).toBeVisible();
+  await expect(page.getByRole("button", { name: "重新发送" })).toBeVisible();
+  await expect(page.locator("#code")).toBeFocused();
+  await page.fill("#code", "000000");
+  await change.press("Enter");
+  await expect(page.locator("#email")).toBeFocused();
+  await expect(page.locator("#email")).toHaveValue("typo@example.com");
+  await expect(page.locator("#code")).toHaveValue("");
+  await expect(page.locator("#invite")).toHaveValue(invite);
+  await expect(page.getByRole("alert")).toBeHidden();
+  await page.reload();
+  await expect(page.locator("#view-email")).toBeVisible();
+  await expect(page.locator("#invite")).toHaveValue(invite);
+  await expect(page.getByRole("alert")).toBeHidden();
+  expect(calls).toEqual(["/auth/code", "/auth/verify"]);
+  await page.fill("#email", email);
+  await page.click("#send-code");
+  await expect(page.locator("#code-hint")).toContainText(email);
+  await expect(page.locator("#code-hint")).toContainText(/10 分钟.*本地.*API/);
+  await expect(page.locator("#code-hint")).not.toContainText("已发送");
+  await expect(page.locator("#code")).toBeFocused();
+  let submitted;
+  api["/auth/verify"] = (r) => {
+    submitted = r.request().postDataJSON();
+    return r.fulfill({ json: { session: "fixture" } });
+  };
+  await page.fill("#code", "012345");
+  await page.press("#code", "Enter");
+  await expect(page.locator("#account-email")).toHaveText(email);
+  expect(submitted).toEqual({ email, invite, code: "012345" });
+});
+
+test("a refused request after editing the address does not restore a removed invitation", async ({ popup }) => {
+  const { page, api } = popup;
+  await popup.open({ pendingEmail: "typo@example.com", pendingInvite: invite });
+  await page.click("#change-email");
+  await expect(page.locator("#invite")).toHaveValue(invite);
+  await page.fill("#email", email);
+  await page.fill("#invite", "");
+  api["/auth/code"] = (r) => r.fulfill({ status: 429, json: { error: "too_many_requests" } });
+  await page.click("#send-code");
+  await expect(page.getByRole("alert")).toContainText("稍后");
+  await expect(page.locator("#email")).toHaveValue(email);
+  await expect(page.locator("#invite")).toHaveValue("");
+
+  api["/auth/code"] = (r) => r.fulfill({ status: 204 });
+  let submitted;
+  api["/auth/verify"] = (r) => {
+    submitted = r.request().postDataJSON();
+    return r.fulfill({ json: { session: "fixture" } });
+  };
+  await page.click("#send-code");
+  await page.fill("#code", "012345");
+  await page.click("#verify");
+  await expect(page.locator("#view-main")).toBeVisible();
+  expect(submitted).toEqual({ email, invite: "", code: "012345" });
+});
+
+test("resend after reopen: throttle keeps the draft; success clears it and keeps the invite", async ({ popup }) => {
+  const { page, open, api, calls } = popup;
+  await open({ pendingEmail: email, pendingInvite: invite });
+  const resend = page.getByRole("button", { name: "重新发送" });
+  expect(await resend.count()).toBe(1);
+  await page.fill("#code", "012345");
+  api["/auth/code"] = (r) => r.fulfill({ status: 429, json: { error: "too_many_requests" } });
+  await resend.click();
+  await expect(page.getByRole("alert")).toContainText("稍后");
+  await expect(page.locator("#code")).toHaveValue("012345");
+  await expect(page.locator("#code")).toBeFocused();
+  await expect(page.getByRole("status")).not.toContainText("已重新");
+  let requested, submitted;
+  api["/auth/code"] = (r) => {
+    requested = r.request().postDataJSON();
+    return r.fulfill({ status: 204 });
+  };
+  await resend.click();
+  await expect(page.getByRole("status")).toContainText("已重新");
+  await expect(page.getByRole("alert")).toBeHidden();
+  await expect(page.locator("#code")).toHaveValue("");
+  await expect(page.locator("#code")).toBeFocused();
+  expect(requested).toEqual({ email });
+  expect(calls).toEqual(["/auth/code", "/auth/code"]);
+  api["/auth/verify"] = (r) => {
+    submitted = r.request().postDataJSON();
+    return r.fulfill({ json: { session: "fixture" } });
+  };
+  await page.fill("#code", "123456");
+  await page.click("#verify");
+  await expect(page.locator("#view-main")).toBeVisible();
+  expect(submitted).toEqual({ email, invite, code: "123456" });
+});
+
+test("quota reset: explain the UTC boundary and clear the old warning on reopen", async ({ popup }) => {
+  const { page, open, api, calls } = popup;
+  api["/me"] = (r) => r.fulfill({ json: { ...free, used_today_bytes: free.daily_cap_bytes } });
+  api["/rules"] = (r) => r.fulfill({ json: { version: 1, services: [] } });
+  api["/credentials"] = (r) => r.fulfill({ status: 429, json: { error: "daily_cap_reached" } });
+  await open(signedIn);
+  await expect(page.locator("#account-usage")).toHaveText("今日已用 100 MB / 100 MB");
+  await page.click("#toggle");
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText("免费流量");
+  expect.soft(await alert.innerText()).toContain("00:00 UTC");
+  expect.soft(await alert.innerText()).toContain("重新开启");
+  expect.soft(await alert.innerText()).not.toContain("自动");
+  api["/me"] = (r) => r.fulfill({ json: free });
+  await page.reload();
+  await expect(page.locator("#account-usage")).toHaveText("今日已用 0 MB / 100 MB");
+  await expect(page.locator("#toggle")).toHaveText("开启");
+  await expect(alert).toBeHidden();
+  expect(calls.filter((path) => path === "/credentials")).toHaveLength(1);
+});
+
+test("refund decision: cancel without submitting, then confirm once and show pending and final states", async ({ popup }) => {
+  const { page, open, api, calls } = popup;
+  const receipt = { ref: "order-2", plan: "yearly", amount_cents: 3499, days: 365, paid_at: 123 };
+  const older = { ...receipt, ref: "order-1", plan: "monthly", amount_cents: 399, days: 30, paid_at: 100 };
+  let status = "paid";
+  let submitted;
+  api["/me"] = (r) => r.fulfill({ json: status === "refunded" ? free : {
+    ...free, plan: "member", daily_cap_bytes: null, member_until: Math.floor(Date.now() / 1000) + 31536000,
+  } });
+  api["/payments"] = (r) => r.fulfill({ json: {
+    payments: [{ ...older, status: "paid", refundable: true }], refund_days: 7,
+  } });
+  await open(signedIn);
+  await page.click("#refund");
+  await expect(page.locator("#refund-terms")).toContainText(/\$3\.99.*30 天/);
+
+  // A new receipt on reopen must require a new decision, not reuse the old one.
+  api["/payments"] = (r) => r.fulfill({ json: {
+    payments: [
+      { ...receipt, status, refundable: status === "paid" },
+      { ...older, status: "paid", refundable: false },
+    ], refund_days: 7,
+  } });
+  api["/payments/refund"] = (r) => {
+    submitted = r.request().postDataJSON();
+    status = "refunding";
+    return r.fulfill({ status: 202, json: { status } });
+  };
+  await page.reload();
+  await expect(page.locator("#receipt")).toContainText("$34.99");
+  await expect(page.locator("#refund-review")).toBeHidden();
+  const ask = page.getByRole("button", { name: "申请退款" });
+  const cancel = page.getByRole("button", { name: "取消退款" });
+  const confirm = page.getByRole("button", { name: "确认退款" });
+  await ask.press("Enter");
+  expect(await cancel.count()).toBe(1);
+  await expect(cancel).toBeFocused();
+  await expect(page.locator("#refund-terms")).toBeVisible();
+  expect(calls).not.toContain("/payments/refund");
+  await expect(confirm).toHaveAccessibleDescription(/\$34.99.*365 天.*奖励.*一次/);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(352);
+  await cancel.press("Enter");
+  await expect(ask).toBeFocused();
+  await expect(confirm).toBeHidden();
+  expect(calls).not.toContain("/payments/refund");
+  await ask.click();
+  await page.keyboard.press("Tab");
+  await expect(confirm).toBeFocused();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#receipt")).toContainText("退款处理中");
+  await expect(ask).toBeHidden();
+  await expect(confirm).toBeHidden();
+  status = "refunded";
+  await page.reload();
+  await expect(page.locator("#receipt")).toContainText("已退款");
+  await expect(ask).toBeHidden();
+  await expect(confirm).toBeHidden();
+  expect(submitted).toEqual({ ref: receipt.ref });
+  expect(calls.filter((path) => path === "/payments/refund")).toHaveLength(1);
+});
+
+test("draft lifetime: editing clears the old code and signing out clears the invitation", async ({ popup }) => {
+  const { page, api } = popup;
+  api["/auth/signout"] = (r) => r.fulfill({ status: 204 });
+  await popup.open({ pendingEmail: email, pendingInvite: invite });
+  await page.fill("#code", "012345");
+  await page.click("#change-email");
+  await expect(page.locator("#email")).toBeFocused();
+  expect.soft(await page.inputValue("#code")).toBe("");
+  await page.click("#send-code");
+  await page.fill("#code", "123456");
+  await page.click("#verify");
+  await page.click("#sign-out");
+  await expect(page.locator("#view-email")).toBeVisible();
+  expect.soft(await page.inputValue("#invite")).toBe("");
+  expect.soft(await page.inputValue("#email")).toBe("");
+  expect(await page.inputValue("#code")).toBe("");
+});

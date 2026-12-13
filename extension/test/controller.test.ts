@@ -686,6 +686,43 @@ describe("controller", () => {
     });
   });
 
+  describe("daily cap notice", () => {
+    it.each([
+      [999, 1000, undefined],
+      [1000, 1000, "daily_cap_reached"],
+      [1001, 1000, "daily_cap_reached"],
+      [1000, null, undefined],
+    ] as const)("after refresh with %s used and cap %s", async (used, cap, expected) => {
+      const controller = await signedIn(f);
+      f.nextCredential = new ApiError(429, "daily_cap_reached");
+      await controller.enable();
+      f.nextAccount = { ...account, plan: cap === null ? "member" : "free", daily_cap_bytes: cap, used_today_bytes: used };
+
+      const state = await controller.refreshAccount();
+      expect(state.error).toBe(expected);
+      expect((await controller.current()).error).toBe(expected);
+      expect(state.enabled).toBe(false);
+      await controller.tick();
+      expect((await controller.current()).enabled).toBe(false);
+      expect(f.credentialSessions).toHaveLength(1);
+    });
+
+    it("keeps the notice if the account cannot be refreshed", async () => {
+      const controller = await signedIn(f);
+      f.nextCredential = new ApiError(429, "daily_cap_reached");
+      await controller.enable();
+      f.api.fetchAccount = async () => { throw new Error("offline"); };
+      expect((await controller.refreshAccount()).error).toBe("daily_cap_reached");
+    });
+
+    it("does not clear an unrelated error on refresh", async () => {
+      const controller = await signedIn(f);
+      f.nextCheckout = new ApiError(503, "payments_unavailable");
+      await controller.upgrade("monthly");
+      expect((await controller.refreshAccount()).error).toBe("payments_unavailable");
+    });
+  });
+
   describe("upgrade", () => {
     it("asks for a checkout with the user's session and opens the pay page in a tab", async () => {
       const controller = await signedIn(f);

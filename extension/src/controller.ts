@@ -213,6 +213,12 @@ export function createController(deps: ControllerDeps) {
     return { referral, ads, reports, earned, payments };
   }
 
+  async function changeEmail(): Promise<State> {
+    const state = await current();
+    if (state.session || !state.pendingEmail) return state;
+    return save({ ...state, pendingEmail: undefined, error: undefined });
+  }
+
   async function verifyCode(code: string): Promise<State> {
     const state = await current();
     if (!state.pendingEmail) return askToSignIn(state);
@@ -241,6 +247,8 @@ export function createController(deps: ControllerDeps) {
       const account = await deps.api.fetchAccount(state.session);
       const earn = stillKnown(await fetchWaysToEarn(state.session), state);
       refreshed = { ...state, account, ...earn };
+      const hasAllowance = account.daily_cap_bytes === null || account.used_today_bytes < account.daily_cap_bytes;
+      if (hasAllowance && refreshed.error === "daily_cap_reached") refreshed.error = undefined;
       const planChanged = state.account !== undefined && state.account.plan !== account.plan;
       if (!state.enabled || !planChanged) return save(refreshed);
       // A credential carries the plan it was issued for, so a new plan needs a new one to take effect now.
@@ -429,6 +437,7 @@ export function createController(deps: ControllerDeps) {
     proxyLost: inTurn(proxyLost),
     tick: inTurn(tick),
     requestCode: inTurn(requestCode),
+    changeEmail: inTurn(changeEmail),
     verifyCode: inTurn(verifyCode),
     signOut: inTurn(signOut),
     refreshAccount: inTurn(refreshAccount),
