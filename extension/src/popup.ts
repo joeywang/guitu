@@ -18,6 +18,7 @@ const ERROR_TEXT: Record<string, string> = {
   proxy_taken: "另一个扩展正在控制浏览器的代理设置，线路没有生效。请先停用那个扩展，再重新开启。",
   daily_cap_reached: "今日免费流量已用完。每天 00:00 UTC 重置，届时请重新开启线路。",
   mail_failed: "验证码发送失败，请稍后再试。",
+  test_expired: "检测结果已失效，请重新检测后再提交。",
   invalid_report: "这次检测没有可以提交的结果。",
   ad_limit_reached: "今天的广告次数用完了，明天可以再来。",
   ads_not_offered: "你的会员还有很久，不需要看广告。",
@@ -181,13 +182,15 @@ function render(state: State): void {
   renderWaysToEarn();
 }
 
+let switching = false;
+
 function renderLine(state: State): void {
   const toggle = element<HTMLButtonElement>("toggle");
-  toggle.disabled = false;
+  toggle.disabled = switching;
   const line = lineSwitch(state.enabled, state.wanted === true);
   toggle.setAttribute("aria-pressed", String(line.pressed));
   toggle.textContent = line.label;
-  element("headline").textContent = line.headline;
+  if (!switching) element("headline").textContent = line.headline;
   element("detail").textContent = state.enabled
     ? "只有下面这些服务走我们的线路。是否真的解锁，点下面的一键检测。"
     : "开启后，只有国内视频和音乐网站走我们的线路。";
@@ -319,7 +322,9 @@ async function run(button: HTMLButtonElement, message: PopupMessage): Promise<vo
   const buttons = views.code.contains(button) ? views.code.querySelectorAll("button") : [button];
   buttons.forEach((item) => (item.disabled = true));
   try {
+    if (message.type === "set-enabled") switching = true;
     const state = await send(message);
+    if (message.type === "set-enabled") switching = false;
     if (message.type === "self-test") button.disabled = false;
     render(state);
     if (state.pendingEmail && views.code.contains(button)) {
@@ -330,6 +335,7 @@ async function run(button: HTMLButtonElement, message: PopupMessage): Promise<vo
       codeInput.focus();
     }
   } finally {
+    if (message.type === "set-enabled") switching = false;
     buttons.forEach((item) => (item.disabled = false));
   }
 }

@@ -61,6 +61,30 @@ const test = base.extend<{ popup: Popup }>({
   },
 });
 
+test("late storage render keeps the toggle busy until the worker answers", async ({ popup }) => {
+  const { page, api, calls } = popup;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  api["/rules"] = async (r) => { await held; await r.fulfill({ status: 503, json: { error: "offline" } }); };
+  api["/credentials"] = api["/rules"];
+  try {
+    await popup.open(signedIn);
+    await expect(page.locator("#account-email")).toHaveText(email);
+    await page.click("#toggle");
+    await expect.poll(() => calls.includes("/rules")).toBe(true);
+    await page.evaluate(async () => {
+      const { state } = await chrome.storage.local.get("state");
+      await chrome.storage.local.set({ state: { ...state, loading: ["payments"] } });
+    });
+    await expect(page.locator("#payment-sync")).toHaveText("正在读取订单…");
+    expect(await page.locator("#toggle").isDisabled()).toBe(true);
+    expect(await page.locator("#headline").textContent()).toBe("正在开启…");
+  } finally {
+    release();
+  }
+  await expect(page.locator("#toggle")).toBeEnabled();
+});
+
 for (const age of [60, 8 * 86400, undefined]) {
   test(`measurement history and manual recovery: ${age}`, async ({ popup }) => {
     const { page, api } = popup;

@@ -983,7 +983,7 @@ describe("controller", () => {
     it.each([undefined, 0, 1001, 100])("rejects missing, future or expired measurements (%s)", async (at) => {
       const controller = await signedIn(f);
       f.state = { ...f.state!, test: { ...test, at: at! } };
-      await controller.contributeResult();
+      expect((await controller.contributeResult()).error).toBe("test_expired");
       expect(f.reportsSent).toEqual([]);
     });
 
@@ -1270,7 +1270,7 @@ describe("controller", () => {
       f.nextPayments = receipts;
       await controller.refreshAccount();
       f.clock += 9 * 86400;
-      await controller.refund("pay-1");
+      expect((await controller.refund("pay-1")).error).toBe("not_refundable");
       expect(f.refunds).toEqual([]);
     });
 

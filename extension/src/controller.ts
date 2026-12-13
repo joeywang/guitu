@@ -320,8 +320,10 @@ export function createController(deps: ControllerDeps) {
   async function refund(ref: string): Promise<State | undefined> {
     const state = await current();
     if (!state.session) return askToSignIn(state);
-    if (state.loading?.includes("payments") || state.unavailable?.payments !== false ||
-        refundableRef(state.payments, deps.now()) !== ref) return state;
+    if (state.loading?.includes("payments") || state.unavailable?.payments !== false) {
+      return save({ ...state, error: "payments_unavailable" });
+    }
+    if (refundableRef(state.payments, deps.now()) !== ref) return save({ ...state, error: "not_refundable" });
     try {
       await deps.api.refundPayment(state.session, ref);
       await save({ ...state, error: undefined, unavailable: { ...state.unavailable, payments: true } });
@@ -336,7 +338,7 @@ export function createController(deps: ControllerDeps) {
   async function contributeResult(): Promise<State | undefined> {
     const state = await current();
     if (!state.session) return askToSignIn(state);
-    if (!state.test || !isFresh(state.test, deps.now())) return state;
+    if (!state.test || !isFresh(state.test, deps.now())) return save({ ...state, error: "test_expired" });
     const results = state.test.results
       .filter((result) => result.status !== "untested")
       .map(({ id, status, millis }) => ({ id, status, millis }));
