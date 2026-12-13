@@ -85,7 +85,7 @@ Sign in codes are mailed through Resend when `RESEND_API_KEY` is set (with `-mai
 
 ## Continuous integration
 
-[GitHub Actions](.github/workflows/ci.yml) runs on pushes, pull requests and manual dispatch. One job checks the toolchain, lockfiles, history, workflow syntax, race tests, extension and builds. Separate jobs run each smoke and browser suite on clean runners. The `e2e-popup` suite runs the unpacked extension in Chromium with synthetic API responses to check sign-in recovery, allowance reset and refund confirmation. After setup and installing Playwright Chromium, run `mise exec -- bash scripts/e2e-popup.sh` locally. The other integration checks contact external sites; failures must be investigated separately from local unit results. No deployment or real payment credentials are needed.
+[GitHub Actions](.github/workflows/ci.yml) runs on pushes, pull requests and manual dispatch. One job checks the toolchain, lockfiles, history, workflow syntax, race tests, extension and builds. Separate jobs run each smoke and browser suite on clean runners. The `e2e-popup` job uses the unpacked extension in Chromium with synthetic HTTP responses and clipboard behavior. It exercises sign-in recovery, code validation, quota reset, refund confirmation, error guidance and invite copying without a running server. After setup and installing Chromium, run `mise exec -- bash scripts/e2e-popup.sh` locally. The other integration suites contact external sites; investigate those failures separately from local unit results. No deployment or real payment credentials are needed.
 
 ## Usage reporting
 

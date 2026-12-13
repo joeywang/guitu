@@ -167,6 +167,24 @@ test("resend after reopen: throttle keeps the draft; success clears it and keeps
   expect(submitted).toEqual({ email, invite, code: "123456" });
 });
 
+for (const value of ["123", "12x456", "1234567"]) {
+  test(`require six digits before submitting ${value}`, async ({ popup }) => {
+    const { page, calls } = popup;
+    await popup.open({ pendingEmail: email });
+    await page.fill("#code", value);
+    if (value === "123") await page.press("#code", "Enter");
+    else await page.click("#verify");
+    expect(await page.locator("#code").getAttribute("aria-invalid")).toBe("true");
+    await expect(page.locator("#code")).toHaveAccessibleDescription(/6 位数字/);
+    await expect(page.locator("#code")).toBeFocused();
+    expect(calls).toEqual([]);
+    await page.fill("#code", "012345");
+    await page.press("#code", "Enter");
+    await expect(page.locator("#view-main")).toBeVisible();
+    expect(calls.filter((path) => path === "/auth/verify")).toHaveLength(1);
+  });
+}
+
 test("quota reset: explain the UTC boundary and clear the old warning on reopen", async ({ popup }) => {
   const { page, open, api, calls } = popup;
   api["/me"] = (r) => r.fulfill({ json: { ...free, used_today_bytes: free.daily_cap_bytes } });
@@ -249,6 +267,98 @@ test("refund decision: cancel without submitting, then confirm once and show pen
   expect(submitted).toEqual({ ref: receipt.ref });
   expect(calls.filter((path) => path === "/payments/refund")).toHaveLength(1);
 });
+
+test("customer alert: unavailable checkout is explained without claiming a payment result", async ({ popup }) => {
+  const { page, api } = popup;
+  api["/checkout"] = (r) => r.fulfill({ status: 503, json: { error: "payments_unavailable" } });
+  await popup.open(signedIn);
+  await page.click("#earn > summary");
+  await page.click("#upgrade");
+  const alert = page.getByRole("alert");
+  await expect(alert).toBeVisible();
+  expect(await alert.innerText()).toMatch(/支付.*暂不可用.*稍后/);
+  await expect(alert).not.toContainText(/payments_unavailable|已付款|未扣款|已退款/);
+  await expect(page.locator("#upgrade")).toBeEnabled();
+  expect(page.context().pages().filter((p) => p.url().startsWith("http"))).toEqual([]);
+});
+
+for (const failure of ["offline", "unexpected_error"]) {
+  test(`customer alert: ${failure} preserves input and clears on recovery`, async ({ popup }) => {
+    const { page, api } = popup;
+    api["/auth/code"] = (r) => failure === "offline" ? r.abort() : r.fulfill({ status: 500, json: { error: failure } });
+    await popup.open();
+    await page.fill("#email", email);
+    await page.click("#send-code");
+    const alert = page.getByRole("alert");
+    await expect(alert).toBeVisible();
+    expect(await alert.innerText()).not.toMatch(/Failed to fetch|unexpected_error/);
+    await expect(alert).toContainText(failure === "offline" ? "网络" : "重新打开");
+    await expect(alert).not.toContainText("自动重新开启");
+    await expect(page.locator("#email")).toHaveValue(email);
+    api["/auth/code"] = (r) => r.fulfill({ status: 204 });
+    await page.click("#send-code");
+    await expect(page.locator("#view-code")).toBeVisible();
+    await expect(alert).toBeHidden();
+  });
+}
+
+test("missing clipboard: clear manual copy and feedback on sign-out", async ({ popup }) => {
+  const { page, api } = popup;
+  api["/auth/signout"] = (r) => r.fulfill({ status: 204 });
+  await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", { value: undefined }));
+  await popup.open(signedIn);
+  await page.click("#earn > summary");
+  await page.click("#copy-invite");
+  const manual = page.locator("#manual-invite");
+  await expect(manual).toBeVisible();
+  await expect(manual).toHaveValue(invite);
+  await expect(page.locator("#copy-status")).toContainText("手动复制");
+  await page.click("#sign-out");
+  await expect(page.locator("#view-email")).toBeVisible();
+  expect.soft(await manual.inputValue()).toBe("");
+  expect(await page.textContent("#copy-status")).toBe("");
+});
+
+for (const link of [undefined, `https://example.com/i/${invite}`]) {
+  test(`copy invite ${link ? "link" : "code"}: honest feedback on denial and retry`, async ({ popup }) => {
+    const { page, api } = popup;
+    const copied: string[] = [];
+    let denied = false;
+    await page.exposeFunction("writeInvite", (text: string) => {
+      if (denied) throw new Error("Clipboard unavailable");
+      copied.push(text);
+    });
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText: (window as Window & { writeInvite?: unknown }).writeInvite },
+      });
+    });
+    api["/referral"] = (r) => r.fulfill({ json: { code: invite, link, invited: 0, rewarded: 0, reward_days: 7, earned_seconds: 0 } });
+    await popup.open(signedIn);
+    await page.click("#earn > summary");
+    const button = page.locator("#copy-invite");
+    const feedback = page.locator("#referral").getByRole("status");
+    const manual = page.getByRole("textbox", { name: "手动复制" });
+    const value = link ?? invite;
+    expect.soft(await button.innerText()).toBe(link ? "复制链接" : "复制邀请码");
+    await button.click();
+    await expect.poll(() => copied.length).toBe(1);
+    expect(copied).toEqual([value]);
+    await expect(feedback).toContainText("已复制");
+    denied = true;
+    await button.click();
+    await expect(feedback).toContainText("手动复制");
+    await expect(feedback).not.toContainText("已复制");
+    await expect(manual).toHaveValue(value);
+    await expect(manual).toBeFocused();
+    expect(copied).toEqual([value]);
+    denied = false;
+    await button.click();
+    await expect(feedback).toContainText("已复制");
+    await expect(manual).toBeHidden();
+    expect(copied).toEqual([value, value]);
+  });
+}
 
 test("draft lifetime: editing clears the old code and signing out clears the invitation", async ({ popup }) => {
   const { page, api } = popup;

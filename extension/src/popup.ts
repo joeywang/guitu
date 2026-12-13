@@ -21,6 +21,7 @@ const ERROR_TEXT: Record<string, string> = {
   ad_limit_reached: "今天的广告次数用完了，明天可以再来。",
   ads_not_offered: "你的会员还有很久，不需要看广告。",
   ads_unavailable: "现在没有可看的广告，没有奖励。",
+  payments_unavailable: "支付和退款服务暂不可用，请稍后查看订单状态。",
   not_refundable: "这笔付款已经不能退款了。",
   refund_failed: "退款没有成功，会员没有变化，请稍后再试。",
 };
@@ -36,6 +37,23 @@ const views = {
 };
 const errorBox = element("error");
 const codeInput = element<HTMLInputElement>("code");
+
+function clearCodeError(): void {
+  if (!codeInput.hasAttribute("aria-invalid")) return;
+  codeInput.removeAttribute("aria-invalid");
+  codeInput.removeAttribute("aria-describedby");
+  errorBox.hidden = true;
+}
+
+codeInput.addEventListener("input", clearCodeError);
+codeInput.addEventListener("invalid", (event) => {
+  event.preventDefault();
+  errorBox.textContent = "请输入 6 位数字验证码。";
+  errorBox.hidden = false;
+  codeInput.setAttribute("aria-invalid", "true");
+  codeInput.setAttribute("aria-describedby", "error");
+  codeInput.focus();
+});
 
 function send(message: PopupMessage): Promise<State> {
   return chrome.runtime.sendMessage(message);
@@ -108,9 +126,10 @@ function show(name: keyof typeof views): void {
 
 function renderError(state: State): void {
   errorBox.hidden = !state.error;
-  errorBox.textContent = state.error
-    ? errorLabel(ERROR_TEXT[state.error] ?? `出错了：${state.error}`, state.wanted === true)
-    : "";
+  const message = state.error && Object.hasOwn(ERROR_TEXT, state.error)
+    ? ERROR_TEXT[state.error]
+    : "暂时无法确认操作结果。请检查网络，重新打开归途查看状态。";
+  errorBox.textContent = state.error ? errorLabel(message, state.wanted === true) : "";
 }
 
 function renderSignIn(state: State): void {
@@ -133,9 +152,11 @@ function renderSignIn(state: State): void {
 }
 
 function render(state: State): void {
+  clearCodeError();
   renderError(state);
   element("toggle").hidden = !state.session;
   renderTest(state);
+  renderReferral(state);
 
   if (!state.session) {
     renderSignIn(state);
@@ -146,7 +167,6 @@ function render(state: State): void {
   renderLine(state);
   renderAccount(state);
   renderAds(state);
-  renderReferral(state);
   renderReceipt(state);
   renderEarned(state);
   renderWaysToEarn();
@@ -200,7 +220,12 @@ function renderAds(state: State): void {
 function renderReferral(state: State): void {
   const referral = state.referral;
   element("referral").hidden = !referral;
+  element("copy-status").textContent = "";
+  const manual = element<HTMLInputElement>("manual-invite");
+  manual.hidden = true;
+  manual.value = "";
   if (referral) {
+    element("copy-invite").textContent = referral.link ? "复制链接" : "复制邀请码";
     element("referral-code").textContent = referral.code;
     element("referral-offer").textContent = `朋友用你的邀请码注册并真正用上后，你们各得 ${referral.reward_days} 天会员。`;
     element("referral-counts").textContent = `已邀请 ${referral.invited} 位，已获得奖励 ${referral.rewarded} 次。`;
@@ -281,12 +306,30 @@ element<HTMLButtonElement>("resend").addEventListener("click", (event) => {
   requestCode(event.currentTarget as HTMLButtonElement);
 });
 
-element<HTMLButtonElement>("copy-invite").addEventListener("click", (event) => {
+element<HTMLButtonElement>("copy-invite").addEventListener("click", async (event) => {
+  const referral = shownReferral;
+  if (!referral) return;
   const button = event.currentTarget as HTMLButtonElement;
-  const invite = shownReferral?.link ?? shownReferral?.code ?? "";
-  void navigator.clipboard.writeText(invite).then(() => {
-    button.textContent = "已复制";
-  });
+  const invite = referral.link || referral.code;
+  const status = element("copy-status");
+  const manual = element<HTMLInputElement>("manual-invite");
+  button.disabled = true;
+  status.textContent = "";
+  manual.hidden = true;
+  manual.value = "";
+  try {
+    await navigator.clipboard.writeText(invite);
+    if (shownReferral === referral) status.textContent = referral.link ? "已复制链接。" : "已复制邀请码。";
+  } catch {
+    if (shownReferral !== referral) return;
+    status.textContent = "无法自动复制，请手动复制下方内容。";
+    manual.value = invite;
+    manual.hidden = false;
+    manual.focus();
+    manual.select();
+  } finally {
+    button.disabled = false;
+  }
 });
 
 element<HTMLButtonElement>("share").addEventListener("click", () => {

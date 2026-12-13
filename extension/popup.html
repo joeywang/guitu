@@ -81,7 +81,7 @@
     <p id="code-hint" role="status"></p>
     <form id="form-code">
       <label for="code">6 位验证码</label>
-      <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required>
+      <input id="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required>
       <button id="verify" type="submit">登录</button>
     </form>
     <div class="actions">
@@ -112,6 +112,8 @@
       <summary></summary>
       <div id="referral" class="way" hidden>
         <div><span>邀请朋友 · 邀请码 <strong id="referral-code"></strong></span><button id="copy-invite" type="button" class="quiet">复制链接</button></div>
+        <p id="copy-status" role="status"></p>
+        <input id="manual-invite" aria-label="手动复制" readonly hidden>
         <p id="referral-offer"></p>
         <p id="referral-counts"></p>
       </div>
