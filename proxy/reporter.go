@@ -138,6 +138,8 @@ func (r *Reporter) setAside() error {
 	if r.checkpoint != "" {
 		location = r.checkpoint + ".rejected-" + rand.Text()
 		if err := writeBatches(location, []keptBatch{b}); err != nil {
+			// A recovered API can acknowledge the same ID even if disk is still unavailable.
+			r.unconfirmed[0].reason = ""
 			return fmt.Errorf("cannot preserve rejected usage; queue retained: %w", err)
 		}
 	} else {

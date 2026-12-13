@@ -290,3 +290,22 @@ func TestReporterReviewSaturation(t *testing.T) {
 		}
 	}
 }
+func TestReporterReviewStorageOutage(t *testing.T) {
+	url, got := startReportingAPI(t, 1)
+	r := &Reporter{Usage: NewUsage(), URL: url, MaxAttempts: 1}
+	if err := r.Restore(filepath.Join(t.TempDir(), "missing", "pending")); err != nil {
+		t.Fatal(err)
+	}
+	r.Usage.Add("u1", 17)
+	if r.Flush(t.Context()) == nil {
+		t.Fatal("missing preservation alert")
+	}
+	r.Usage.Add("u1", 5)
+	if err := r.Flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	v := *got
+	if len(v) != 3 || v[0].Batch != v[1].Batch || v[2].Batch == v[1].Batch || v[1].Usage["u1"] != 17 || v[2].Usage["u1"] != 5 {
+		t.Fatalf("lost progress: %+v", v)
+	}
+}
