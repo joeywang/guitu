@@ -93,7 +93,15 @@ Popup self-tests can be shared or contributed manually for **15 minutes** after 
 
 Nodes send one `batch` ID per UTC `day` (`YYYY-MM-DD`) with a `usage` map of bytes per account. Retries reuse the ID and day. The API stores IDs transactionally without a time limit; the table grows with distinct batches. Existing undated reports use receipt day. Reports without IDs cannot be deduplicated. Future or malformed dates are rejected. Keep node clocks synchronized.
 
-Update the API before nodes. Older APIs ignore the date and expire IDs; reverting to them loses replay protection. Expired IDs from before the change cannot be reconstructed. Checkpoint recovery requires `-unsent-usage`; it does not protect unflushed memory against sudden power loss or override retry limits.
+Update the API before nodes. Older APIs ignore the date and expire IDs; reverting to them loses replay protection. Expired IDs from before the change cannot be reconstructed. Checkpoint recovery requires `-unsent-usage`; it does not protect unflushed memory against sudden power loss.
+
+### Usage recovery (node operator)
+
+Give each node one private checkpoint path on a local filesystem supporting hard links, atomic rename and directory sync. Use one writer. After a failed restore, shutdown links the original to `.recovery-<random>` beside the checkpoint before replacing or removing it. If preservation fails, the original stays put: fix storage before shutdown or new in-memory usage may be lost. A cleanup warning after acknowledgement does not prevent new delivery. Investigate changed contents rather than deleting a newer file.
+
+A malformed date rejected with HTTP 400 `invalid_usage_day` is isolated immediately. A valid day may be ahead of the API near UTC midnight: check clock skew. Valid dates and other errors use the normal retry budget (60 attempts by default). Rejected or exhausted batches go to `.rejected-<random>` beside the checkpoint. If saving fails, the queue retains the batch and retries the same ID on the next flush. It advances only on acknowledgement or successful isolation. Without a checkpoint, up to 60 isolated batches remain in memory. Fresh usage gets priority, then one parked batch is retried per flush in rotation after a one-flush grace period. At capacity the head remains retryable and parked retries continue without the grace period. A persistent outage can delay further collection; exit loses memory-only usage. Use a checkpoint for durable accounting.
+
+Monitor storage and keep recovery files private until reconciled. Stop the writer, preserve originals, and compare IDs, dates and totals with the authoritative API ledger. A timeout may already have committed. After correcting the underlying problem, replay a validated copy as a separate checkpoint on the same node against the same current API, never over pending work. Keep the original batch ID, usage and observation day; do not guess missing values or blindly replay against older APIs. Verify totals and acknowledgement before retiring files under the operator retention policy. Unreadable files need manual reconciliation. Downgrading a node does not process these sidecars.
 
 ## Probes and the self test
 
