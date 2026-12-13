@@ -30,6 +30,7 @@ type Reporter struct {
 	restoredDigest [32]byte
 	failedPath     string
 	checkpoint     string
+	deferReplay    bool
 	parked         []keptBatch // Only when persistence was explicitly disabled.
 }
 
@@ -47,6 +48,25 @@ const DefaultReportAttempts = 60
 // Flush reports what has accumulated. A report that fails is kept and sent again unchanged, under
 // the same identifier, before anything newer, so the API can tell a resend from new usage.
 func (r *Reporter) Flush(ctx context.Context) error {
+	// Give fresh reports the first opportunity after isolation. Never put a
+	// parked ID back at the head of the live queue or grow the buffer unboundedly.
+	replay := len(r.parked) > 0 && (!r.deferReplay || len(r.parked) >= DefaultReportAttempts)
+	r.deferReplay = false
+	err := r.flushLive(ctx)
+	if !replay {
+		return err
+	}
+	b := r.parked[0]
+	r.parked = r.parked[1:]
+	if retry := r.send(ctx, usageBatch{id: b.Batch, day: b.Day, usage: b.Usage}); retry != nil {
+		b.Attempts++
+		r.parked = append(r.parked, b)
+		return errors.Join(err, fmt.Errorf("retrying isolated usage: %w", retry))
+	}
+	return err
+}
+
+func (r *Reporter) flushLive(ctx context.Context) error {
 	if err := r.sendPending(ctx); err != nil {
 		return err
 	}
@@ -87,8 +107,12 @@ func (r *Reporter) collect() {
 
 var invalidDay = errors.New("invalid_usage_day")
 
-// Retry service errors on the normal flush cadence. Only a specific API
-// rejection can bypass the retry budget. Never persist raw response bodies.
+// A valid day can be temporarily ahead of the API around UTC midnight.
+func malformedDay(day string) bool {
+	_, err := time.Parse(time.DateOnly, day)
+	return day != "" && err != nil
+}
+
 func (r *Reporter) noteFailure(cause error) error {
 	b := &r.unconfirmed[0]
 	b.attempts++
@@ -97,7 +121,7 @@ func (r *Reporter) noteFailure(cause error) error {
 		limit = DefaultReportAttempts
 	}
 	switch {
-	case errors.Is(cause, invalidDay):
+	case errors.Is(cause, invalidDay) && (b.attempts >= limit || malformedDay(b.day)):
 		b.reason = invalidDay.Error()
 	case b.attempts >= limit:
 		b.reason = "attempts_exhausted"
@@ -118,9 +142,12 @@ func (r *Reporter) setAside() error {
 		}
 	} else {
 		if len(r.parked) >= DefaultReportAttempts {
+			// Keep this batch retryable even if every parked report is still refused.
+			r.unconfirmed[0].reason = ""
 			return errors.New("usage recovery buffer full; queue retained; configure -unsent-usage")
 		}
 		r.parked = append(r.parked, b)
+		r.deferReplay = true
 	}
 	r.unconfirmed = r.unconfirmed[1:]
 	return fmt.Errorf("usage set aside after %d attempts (%s): %s", b.Attempts, b.Reason, location)

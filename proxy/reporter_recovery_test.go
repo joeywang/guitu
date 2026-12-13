@@ -113,7 +113,7 @@ func TestReporterIsolatesRejectedBatch(t *testing.T) {
 		}
 	}))
 	defer api.Close()
-	r := &Reporter{Usage: NewUsage(), URL: api.URL}
+	r := &Reporter{Usage: NewUsage(), URL: api.URL, MaxAttempts: 3}
 	if err := r.Restore(path); err != nil {
 		t.Fatal(err)
 	}
@@ -220,5 +220,73 @@ func TestReporterCannotIsolateDirectory(t *testing.T) {
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatal(err)
+	}
+}
+func TestReporterReviewSkew(t *testing.T) {
+	var got []usageReport
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var v usageReport
+		if err := json.NewDecoder(r.Body).Decode(&v); err != nil {
+			t.Error(err)
+			return
+		}
+		got = append(got, v)
+		if len(got) == 1 {
+			w.WriteHeader(400)
+			w.Write([]byte(`{"error":"invalid_usage_day"}`))
+		}
+	}))
+	defer api.Close()
+	r := &Reporter{Usage: NewUsage(), URL: api.URL}
+	if err := r.Restore(filepath.Join(t.TempDir(), "pending")); err != nil {
+		t.Fatal(err)
+	}
+	r.Usage.Add("u1", 17)
+	if r.Flush(t.Context()) == nil {
+		t.Fatal("expected temporary rejection")
+	}
+	if err := r.Flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Batch != got[1].Batch || got[0].Day != got[1].Day || got[1].Usage["u1"] != 17 {
+		t.Fatalf("missing unchanged retry: %+v", got)
+	}
+}
+func TestReporterReviewSaturation(t *testing.T) {
+	url, got := startReportingAPI(t, 100000)
+	r := &Reporter{Usage: NewUsage(), URL: url, MaxAttempts: 1}
+	for range DefaultReportAttempts + 1 {
+		r.Usage.Add("u1", 1)
+		if r.Flush(t.Context()) == nil {
+			t.Fatal("expected outage")
+		}
+	}
+	if len(r.parked) != DefaultReportAttempts {
+		t.Fatalf("parked %d", len(r.parked))
+	}
+	healthy, accepted := startReportingAPI(t, 0)
+	r.URL = healthy
+	r.Usage.Add("u1", 7)
+	for range DefaultReportAttempts + 3 {
+		if err := r.Flush(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ids := map[string]bool{}
+	var total int64
+	for _, v := range *accepted {
+		if ids[v.Batch] {
+			t.Fatal("duplicate")
+		}
+		ids[v.Batch] = true
+		total += v.Usage["u1"]
+	}
+	if total != DefaultReportAttempts+1+7 || len(r.parked) != 0 {
+		t.Fatalf("total %d, parked %d", total, len(r.parked))
+	}
+	for _, v := range *got {
+		if !ids[v.Batch] {
+			t.Fatal("lost original ID")
+		}
 	}
 }
