@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS probes (
   checked_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS probes_by_target ON probes (service_id, node, checked_at);
+CREATE INDEX IF NOT EXISTS probes_by_node ON probes (node, checked_at, status);
 CREATE TABLE IF NOT EXISTS payments (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL REFERENCES users(id),
@@ -90,7 +91,8 @@ CREATE TABLE IF NOT EXISTS time_ledger (
   reason TEXT NOT NULL,
   ref TEXT NOT NULL UNIQUE,
   created_at INTEGER NOT NULL
-);`
+);
+CREATE INDEX IF NOT EXISTS ledger_by_user ON time_ledger (user_id, created_at, id);`
 
 type User struct {
 	ID          int64
